@@ -68,6 +68,20 @@ describe('SMTP submissions', () => {
 		expect(tls.close).toHaveBeenCalled();
 	});
 
+	it.each([
+		['530 5.7.0 Must issue a STARTTLS command first', 'AUTH PLAIN', '加密连接'],
+		['235 OK\r\n250 OK\r\n530 Authentication required', 'RCPT TO', '身份认证'],
+		['235 OK\r\n250 OK\r\n250 OK\r\n354 data\r\n530 From/Sender name is not valid', '提交邮件', '域名拼写'],
+		['235 OK\r\n530 Other reason', 'MAIL FROM', '发件域名授权']
+	])('classifies SMTP errors at %s without leaking the response', async (reply, stage, reason) => {
+		const tls = mockSocket(['220 ready\r\n250 AUTH PLAIN\r\n' + reply + ' private-server-details\r\n']);
+		const result = sendMarketing({ ...mail, mode: 'tls' }, () => tls);
+		await expect(result).rejects.toThrow('530（' + stage + '）');
+		await expect(result).rejects.toThrow(reason);
+		await expect(result).rejects.not.toThrow('private-server-details');
+		expect(tls.close).toHaveBeenCalledTimes(1);
+	});
+
 	it('tests the configured port with encryption and no message', async () => {
 		const tls = mockSocket(['220 ready\r\n250 AUTH PLAIN\r\n235 ok\r\n']);
 		const dial = vi.fn(() => tls);

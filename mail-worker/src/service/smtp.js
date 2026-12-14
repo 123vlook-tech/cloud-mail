@@ -36,6 +36,28 @@ export async function sendMarketing(mail, dial) {
 	}, dial);
 }
 
+// Only return known reasons. SMTP replies can echo credentials or personal data.
+function rejection(stage, code, line) {
+	const prefix = 'SMTP ' + code + '（' + stage + '）';
+	if (code === 530) {
+		if (/From\/Sender name is not valid/i.test(line)) {
+			return new BizError(prefix + '发件地址未获授权。请核对实际发件邮箱和固定发件邮箱的域名拼写，并确认该域名已在当前 SMTP 凭据所属的服务器上验证。');
+		}
+		if (/STARTTLS|TLS required|encryption required/i.test(line)) {
+			return new BizError(prefix + '服务器要求加密连接，请核对端口和 TLS 模式。');
+		}
+		if (/authentication required|authenticate first|not authenticated/i.test(line)) {
+			return new BizError(prefix + '服务器要求身份认证，请检查 SMTP 凭据与外发权限。');
+		}
+		return new BizError(prefix + '服务器拒绝请求，请核对发件域名授权、认证及加密设置。');
+	}
+	if (code === 535) {
+		if (/server has been suspended/i.test(line)) return new BizError(prefix + '发件服务器已暂停，请联系服务商。');
+		return new BizError(prefix + 'SMTP 认证失败，请检查用户名和密钥。');
+	}
+	return new BizError(prefix + '服务器拒绝请求，请检查 SMTP 服务商日志。');
+}
+
 // A reply can span multiple TCP reads and multiple SMTP lines. Never log server text.
 function channel(socket) {
 	const reader = socket.readable.getReader();
@@ -43,7 +65,7 @@ function channel(socket) {
 	const decoder = new TextDecoder();
 	let buffer = '';
 	return {
-		async command(command, ...allowed) {
+		async command(stage, command, ...allowed) {
 			if (typeof command === 'string') await writer.write(encoder.encode(command + crlf));
 			else if (command) {
 				for (const chunk of command.chunks()) await writer.write(encoder.encode(chunk));
@@ -60,10 +82,7 @@ function channel(socket) {
 				const line = buffer.slice(0, end);
 				buffer = buffer.slice(end + 2);
 				const code = Number(line.slice(0, 3));
-				if (!allowed.includes(code)) {
-					if (code === 535) throw new BizError('SMTP 认证失败，请检查用户名和密钥');
-					throw new BizError('SMTP 拒绝请求，请检查 SMTP 服务商日志，状态码 ' + code);
-				}
+				if (!allowed.includes(code)) throw rejection(stage, code, line);
 				lines.push(line.slice(4));
 				if (line[3] !== '-') return lines;
 			}
@@ -79,12 +98,12 @@ function channel(socket) {
 export async function sendSmtp(connection, mail, dial = connect) {
 	const message = makeMessage(mail);
 	await submit(connection, mail.sender.split('@')[1], async smtp => {
-		await smtp.command('MAIL FROM:<' + mail.sender + '>', 250);
+		await smtp.command('MAIL FROM', 'MAIL FROM:<' + mail.sender + '>', 250);
 		for (const recipient of mail.recipients) {
-			await smtp.command('RCPT TO:<' + recipient + '>', 250, 251);
+			await smtp.command('RCPT TO', 'RCPT TO:<' + recipient + '>', 250, 251);
 		}
-		await smtp.command('DATA', 354);
-		await smtp.command(message, 250);
+		await smtp.command('DATA', 'DATA', 354);
+		await smtp.command('提交邮件', message, 250);
 	}, dial);
 	return message.id;
 }
@@ -101,23 +120,23 @@ async function submit(connection, domain, send, dial) {
 		const implicit = connection.mode ? connection.mode === 'tls' : connection.port === 465;
 		socket = dial({ hostname: connection.host, port: connection.port }, { secureTransport: implicit ? 'on' : 'starttls' });
 		let smtp = channel(socket);
-		await smtp.command(null, 220);
+		await smtp.command('连接问候', null, 220);
 		const ehlo = 'EHLO ' + domain;
-		let capabilities = await smtp.command(ehlo, 250);
+		let capabilities = await smtp.command('EHLO', ehlo, 250);
 		if (!implicit) {
-			await smtp.command('STARTTLS', 220);
+			await smtp.command('STARTTLS', 'STARTTLS', 220);
 			smtp.release();
 			socket = socket.startTls();
 			smtp = channel(socket);
-			capabilities = await smtp.command(ehlo, 250);
+			capabilities = await smtp.command('EHLO', ehlo, 250);
 		}
 		const auth = capabilities.filter(line => /^AUTH[ =]/i.test(line)).join(' ').toUpperCase().split(/[ =]+/);
 		if (auth.includes('PLAIN')) {
-			await smtp.command('AUTH PLAIN ' + base64('\0' + connection.user + '\0' + connection.password), 235);
+			await smtp.command('AUTH PLAIN', 'AUTH PLAIN ' + base64('\0' + connection.user + '\0' + connection.password), 235);
 		} else if (auth.includes('LOGIN')) {
-			await smtp.command('AUTH LOGIN', 334);
-			await smtp.command(base64(connection.user), 334);
-			await smtp.command(base64(connection.password), 235);
+			await smtp.command('AUTH LOGIN', 'AUTH LOGIN', 334);
+			await smtp.command('AUTH LOGIN', base64(connection.user), 334);
+			await smtp.command('AUTH LOGIN', base64(connection.password), 235);
 		} else {
 			throw new BizError('服务器未提供 SMTP PLAIN 或 LOGIN 认证');
 		}
