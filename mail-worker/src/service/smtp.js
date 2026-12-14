@@ -18,15 +18,21 @@ export function validateConnection({ host, port, mode, user, password }) {
 }
 
 export async function sendMarketing(mail, dial) {
-	if (!['body', 'address', 'subject'].every(k => typeof mail[k] === 'string' && mail[k].trim()) ||
-		mail.body.length > 50000 || mail.address.length > 500 || mail.subject.length > 200) {
+	const address = mail.address ?? '';
+	const reply = mail.unsubscribe ?? '';
+	if (!['body', 'subject'].every(k => typeof mail[k] === 'string' && mail[k].trim()) ||
+		mail.body.length > 50000 || mail.subject.length > 200 || typeof address !== 'string' || address.length > 500) {
 		throw new BizError('请检查邮件主题、正文及页脚', 400);
 	}
-	checkAddress(mail.unsubscribe);
-	const text = [mail.body, '', '—', mail.address, '退订请发邮件至 ' + mail.unsubscribe + '，主题为 unsubscribe。'].join(crlf);
+	if (typeof reply !== 'string') throw new BizError('请检查退订接收邮箱', 400);
+	const unsubscribe = reply.trim() || mail.sender;
+	checkAddress(unsubscribe);
+	const lines = [mail.body, '', '—'];
+	if (address.trim()) lines.push(address.trim());
+	lines.push('退订请发邮件至 ' + unsubscribe + '，主题为 unsubscribe。');
 	return sendSmtp(mail, {
 		name: mail.name, sender: mail.sender, recipients: [mail.to],
-		subject: mail.subject, text, unsubscribe: mail.unsubscribe
+		subject: mail.subject, text: lines.join(crlf), unsubscribe
 	}, dial);
 }
 

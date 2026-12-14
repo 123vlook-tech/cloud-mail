@@ -49,6 +49,16 @@ describe('SMTP submissions', () => {
 		expect(tls.close).toHaveBeenCalled();
 	});
 
+	it.each([undefined, '', '   '])('allows optional sender fields to be blank (%s)', async value => {
+		const tls = mockSocket(['220 ready\r\n250 AUTH PLAIN\r\n235 ok\r\n250 ok\r\n250 ok\r\n354 data\r\n250 queued\r\n']);
+		await sendMarketing({ ...mail, mode: 'tls', name: undefined, address: value, unsubscribe: value }, () => tls);
+		const data = tls.writes[5];
+		expect(data).toContain('List-Unsubscribe: <mailto:news@example.com?subject=unsubscribe>');
+		const parsed = await new PostalMime().parse(data);
+		expect(parsed.from.address).toBe(mail.sender);
+		expect(parsed.text.trim().replaceAll('\r\n', '\n')).toBe(mail.body + '\n\n—\n退订请发邮件至 news@example.com，主题为 unsubscribe。');
+	});
+
 	it('supports implicit TLS and does not expose server text on login failure', async () => {
 		const tls = mockSocket(['220 ready\r\n250 AUTH LOGIN\r\n334 login\r\n334 password\r\n535 private details\r\n']);
 		const dial = vi.fn(() => tls);
@@ -102,7 +112,7 @@ describe('SMTP submissions', () => {
 		expect(socket.writes).toEqual(['EHLO example.com\r\n', 'STARTTLS\r\n']);
 	});
 
-	it.each([{ port: 25 }, { subject: 'a\r\nBcc: b@example.com' }, { to: 'a@example.com,b@example.com' }])(
+	it.each([{ unsubscribe: 'invalid' }, { address: 'a'.repeat(501) }, { port: 25 }, { subject: 'a\r\nBcc: b@example.com' }, { to: 'a@example.com,b@example.com' }])(
 		'rejects invalid mail before connecting: %o', async change => {
 			const dial = vi.fn();
 			await expect(sendMarketing({ ...mail, ...change }, dial)).rejects.toThrow();

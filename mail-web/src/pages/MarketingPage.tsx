@@ -102,15 +102,15 @@ export default function MarketingPage() {
           <fieldset disabled={busy || loading} className="grid min-w-0 gap-4 lg:grid-cols-2 [&_label]:block">
             <section className={panel}>
               <h2 className={heading}>01　发件人</h2>
-              <label>发件名称<input className={field} name="name" maxLength={100} placeholder="品牌或公司名称" /></label>
-              <label>发件邮箱<input className={field} name="sender" value={sender} onChange={e => setSender(e.target.value)}
+              <label>发件名称（选填）<input className={field} name="name" maxLength={100} placeholder="品牌或公司名称" /></label>
+              <label>发件邮箱（必填）<input className={field} name="sender" value={sender} onChange={e => setSender(e.target.value)}
                 type="email" required placeholder="使用已配置的发件域名" /></label>
               {!loading && (!senders.length || (valid(sender) && !route)) && (
                 <p className="text-sm text-danger">请先在左侧「SMTP 服务器」中添加{senders.length ? '该' : ''}发件域名。</p>
               )}
               {actualSender !== sender && <p className="break-all text-muted">实际发件邮箱为 {actualSender}</p>}
-              <label>退订接收邮箱<input className={field} name="unsubscribe" type="email" required placeholder="填写有人处理的邮箱" /></label>
-              <label>邮件页脚<input className={field} name="address" required maxLength={500} placeholder="公司名称和联系地址" /></label>
+              <label>退订接收邮箱（选填）<input className={field} name="unsubscribe" type="email" placeholder="留空时由实际发件邮箱接收退订" /></label>
+              <label>邮件页脚（选填）<input className={field} name="address" maxLength={500} placeholder="公司名称和联系地址" /></label>
               <hr className="border-separator" />
               <h2 className={heading}>02　订阅名单</h2>
               <label>收件邮箱
@@ -127,7 +127,7 @@ export default function MarketingPage() {
             <section className={panel}>
               <h2 className={heading}>03　邮件内容</h2>
               <label>邮件主题<input className={field} name="subject" maxLength={200} required placeholder="输入邮件标题" /></label>
-              <label>纯文本正文<textarea className={field} name="body" maxLength={50000} required rows={11} placeholder="系统会附加页脚和邮件退订方式。请手动处理退订请求。" /></label>
+              <label>纯文本正文<textarea className={field} name="body" maxLength={50000} required rows={11} placeholder="系统会附加退订方式，请手动处理退订请求。" /></label>
               <div className="grid grid-cols-[2fr_1fr] gap-3">
                 <label>测试邮箱<input className={field} value={sample} onChange={event => setSample(event.target.value)} placeholder="先发送给自己" /></label>
                 <label>间隔（秒）<input className={field} name="delay" type="number" min={1} max={3600} defaultValue={3} required /></label>
