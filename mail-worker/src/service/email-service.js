@@ -300,7 +300,7 @@ const emailService = {
 
 		let messageId;
 		if (!allInternal) {
-			const profile = await loadProfile(c.env, emailUtils.getDomain(accountRow.email), true);
+			const profile = await loadProfile(c.env, emailUtils.getDomain(accountRow.email));
 			messageId = await sendSmtp(profile, {
 				name, sender: profile.sender || accountRow.email,
 				replyTo: profile.sender ? accountRow.email : undefined,

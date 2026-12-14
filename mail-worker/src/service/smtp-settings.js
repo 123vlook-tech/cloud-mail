@@ -6,7 +6,7 @@ import { checkAddress } from './smtp-message';
 const encode = value => new TextEncoder().encode(value);
 
 function domainKey(value) {
-	if (typeof value !== 'string' || value.length > 253 || (value !== '*' && !verify.isDomain(value))) {
+	if (typeof value !== 'string' || value.length > 253 || !verify.isDomain(value)) {
 		throw new BizError('请填写发件域名', 400);
 	}
 	return value.toLowerCase();
@@ -32,7 +32,7 @@ async function tableExists(db) {
 
 export async function listProfiles(env) {
 	if (!await tableExists(env.db)) return [];
-	const { results } = await env.db.prepare('SELECT domain, host, port, mode, sender FROM smtp_profiles ORDER BY domain').all();
+	const { results } = await env.db.prepare("SELECT domain, host, port, mode, sender FROM smtp_profiles WHERE domain <> '*' ORDER BY domain").all();
 	return results;
 }
 
@@ -59,12 +59,12 @@ export async function removeProfile(env, domain) {
 	}
 }
 
-export async function loadProfile(env, key, fallback = false) {
+export async function loadProfile(env, key) {
 	const domain = domainKey(key);
 	const row = await tableExists(env.db) && await env.db.prepare(
-		'SELECT * FROM smtp_profiles WHERE domain IN (?,?) ORDER BY domain = ? DESC LIMIT 1'
-	).bind(domain, fallback ? '*' : domain, domain).first();
-	if (!row) throw new BizError('未配置发件服务器，请管理员在系统设置中添加 SMTP');
+		'SELECT * FROM smtp_profiles WHERE domain=?'
+	).bind(domain).first();
+	if (!row) throw new BizError('该域名未配置发件服务器，请管理员在左侧「SMTP 服务器」中添加');
 	try {
 		const bytes = await crypto.subtle.decrypt({
 			name: 'AES-GCM', iv: new Uint8Array(row.iv), additionalData: aad(row)

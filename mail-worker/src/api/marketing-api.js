@@ -1,23 +1,39 @@
+import { bodyLimit } from 'hono/body-limit';
 import app from '../hono/hono';
 import result from '../model/result';
-import { loadProfile } from '../service/smtp-settings';
+import { listProfiles, loadProfile } from '../service/smtp-settings';
 import { sendMarketing } from '../service/smtp';
-import { bodyLimit } from 'hono/body-limit';
+import { checkAddress } from '../service/smtp-message';
+import emailUtils from '../utils/email-utils';
+
+app.use('/marketing/*', async (c, next) => {
+	if (!c.env.admin || c.get('user')?.email !== c.env.admin) {
+		return c.json(result.fail('仅管理员可以发送营销邮件', 403));
+	}
+	c.header('Cache-Control', 'no-store');
+	await next();
+});
+
+app.get('/marketing/senders', async c => {
+	const profiles = await listProfiles(c.env);
+	return c.json(result.ok(profiles.map(({ domain, sender }) => ({ domain, sender }))));
+});
 
 app.post('/marketing/send', bodyLimit({
 	maxSize: 256000,
 	onError: c => c.json(result.fail('邮件内容过长', 400))
 }), async c => {
-	if (!c.env.admin || c.get('user')?.email !== c.env.admin) {
-		return c.json(result.fail('仅管理员可以发送营销邮件', 403));
-	}
 	const mail = await c.req.json().catch(() => null);
 	if (!mail) return c.json(result.fail('无效的请求', 400));
-	if (mail.profile) {
-		const profile = await loadProfile(c.env, mail.profile);
-		await sendMarketing({ ...mail, ...profile, sender: profile.sender || mail.sender });
-	} else {
-		await sendMarketing(mail);
+	if (['profile', 'host', 'port', 'mode', 'user', 'password'].some(key => Object.hasOwn(mail, key))) {
+		return c.json(result.fail('发件服务器已改为按域名自动匹配，请刷新页面后重试', 400));
 	}
+	checkAddress(mail.sender);
+	const profile = await loadProfile(c.env, emailUtils.getDomain(mail.sender));
+	const sender = profile.sender || mail.sender;
+	if (mail.expectedSender !== undefined && mail.expectedSender !== sender) {
+		return c.json(result.fail('发件邮箱配置已变更，请刷新后重新确认', 409));
+	}
+	await sendMarketing({ ...mail, ...profile, sender });
 	return c.json(result.ok({ accepted: true }));
 });

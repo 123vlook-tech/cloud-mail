@@ -92,8 +92,10 @@ export default function LoginPage() {
     setUser(user);
     setCurrentAccount(user.account || null);
     notifySuccess(t('loginBtn'));
-    const marketing = from?.pathname === '/marketing' && user.permKeys?.includes('*');
-    navigate(marketing ? (from.search === '?smtp=1' ? '/marketing?smtp=1' : '/marketing') : '/inbox', { replace: true });
+    const admin = user.permKeys?.includes('*');
+    const smtp = from?.pathname === '/smtp' || (from?.pathname === '/marketing' && from.search === '?smtp=1');
+    const target = smtp ? '/smtp' : from?.pathname === '/marketing' ? '/marketing' : '/inbox';
+    navigate(admin ? target : '/inbox', { replace: true });
   }
 
   async function submit() {

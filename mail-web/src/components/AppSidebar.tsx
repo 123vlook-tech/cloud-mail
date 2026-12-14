@@ -12,6 +12,7 @@ import {
   MoreHorizontal,
   PenLine,
   Send,
+  Server,
   Settings,
   Shield,
   Star,
@@ -50,6 +51,7 @@ const primaryItems = [
 
 const adminItems = [
   { path: '/marketing', key: 'marketing', icon: Megaphone, perm: '*' },
+  { path: '/smtp', key: 'smtpServer', icon: Server, perm: '*' },
   { path: '/analysis', key: 'analytics', icon: BarChart3, perm: 'analysis:query' },
   { path: '/all-users', key: 'allUsers', icon: Users, perm: 'user:query' },
   { path: '/all-mail', key: 'allMail', icon: Archive, perm: 'all-email:query' },

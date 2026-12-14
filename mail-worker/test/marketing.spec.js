@@ -131,14 +131,31 @@ describe('marketing route', () => {
 	it('rejects non-admin sessions', async () => expect((await request('someone@example.com')).code).toBe(403));
 	it('checks the admin payload', async () => expect((await request(env.admin)).code).toBe(400));
 
-	const config = { domain: '*', host: 'smtp.example.com', port: 2525, mode: 'starttls', sender: '' };
+	const config = { domain: 'example.com', host: 'smtp.example.com', port: 2525, mode: 'starttls', sender: '' };
 	const credentials = { user: 'smtp-user', password: 'fake-password-for-test' };
 
-	it.each([['GET', '/smtp/profiles'], ['PUT', '/smtp/profiles'], ['DELETE', '/smtp/profiles'], ['POST', '/smtp/test']])(
+	it.each([['GET', '/marketing/senders'], ['GET', '/smtp/profiles'], ['PUT', '/smtp/profiles'], ['DELETE', '/smtp/profiles'], ['POST', '/smtp/test']])(
 		'restricts %s %s to the administrator', async (method, path) => {
 			expect((await request('other@example.com', path, method)).code).toBe(403);
 		}
 	);
+
+	it('rejects wildcard profiles and ignores retired wildcard rows', async () => {
+		await expect(saveProfile(env, { ...config, ...credentials, domain: '*' })).rejects.toThrow('发件域名');
+		await saveProfile(env, { ...config, ...credentials });
+		await env.db.prepare("UPDATE smtp_profiles SET domain='*'").run();
+		expect((await request(env.admin, '/smtp/profiles', 'GET')).data).toEqual([]);
+		expect((await request(env.admin, '/marketing/senders', 'GET')).data).toEqual([]);
+		await expect(loadProfile(env, '*')).rejects.toThrow('发件域名');
+		await expect(loadProfile(env, 'example.com')).rejects.toThrow('未配置');
+	});
+
+	it('rejects manual SMTP settings and unmatched domains for campaigns', async () => {
+		expect((await request(env.admin, '/marketing/send', 'POST', mail)).code).toBe(400);
+		expect((await request(env.admin, '/marketing/send', 'POST', { sender: mail.sender, profile: '*' })).code).toBe(400);
+		const missing = await request(env.admin, '/marketing/send', 'POST', { sender: mail.sender });
+		expect(missing.message).toContain('未配置');
+	});
 
 	it('saves encrypted settings, lists metadata only, tests routing and removes profiles', async () => {
 		const path = '/smtp/profiles';
@@ -146,14 +163,15 @@ describe('marketing route', () => {
 		const profile = { ...config, ...credentials };
 		expect((await request(env.admin, path, 'PUT', profile)).data).toEqual([config]);
 		expect((await request(env.admin, path, 'GET')).data).toEqual([config]);
+		expect((await request(env.admin, '/marketing/senders', 'GET')).data).toEqual([{ domain: config.domain, sender: '' }]);
 		const row = await env.db.prepare('SELECT * FROM smtp_profiles').first();
 		expect(new TextDecoder().decode(new Uint8Array(row.credentials))).not.toContain(credentials.password);
 		await saveProfile(env, { ...profile, domain: 'Foo.Example.com', host: 'other.example.com' });
-		expect(await loadProfile(env, 'foo.example.com', true)).toMatchObject({ ...credentials, host: 'other.example.com' });
-		expect(await loadProfile(env, 'bar.example.com', true)).toMatchObject({ ...credentials, host: config.host });
+		expect(await loadProfile(env, 'foo.example.com')).toMatchObject({ ...credentials, host: 'other.example.com' });
+		expect(await loadProfile(env, 'EXAMPLE.COM')).toMatchObject({ ...credentials, host: config.host });
 		await expect(loadProfile(env, 'bar.example.com')).rejects.toThrow('未配置');
 		expect((await request(env.admin, path + '?domain=foo.example.com', 'DELETE')).data).toEqual([config]);
 		await env.db.prepare('UPDATE smtp_profiles SET host=?').bind('swapped.example.com').run();
-		await expect(loadProfile(env, '*')).rejects.toThrow('无法解密');
+		await expect(loadProfile(env, config.domain)).rejects.toThrow('无法解密');
 	});
 });

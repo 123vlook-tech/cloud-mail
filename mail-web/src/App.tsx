@@ -14,6 +14,7 @@ import ManagementPage from '@/pages/ManagementPage';
 import AnalysisPage from '@/pages/AnalysisPage';
 import NotFoundPage from '@/pages/NotFoundPage';
 import SystemSettingsPage from '@/pages/SystemSettingsPage';
+import SmtpPage from '@/pages/SmtpPage';
 import MarketingPage from '@/pages/MarketingPage';
 
 function useBootstrap() {
@@ -69,6 +70,10 @@ function Protected({ children, perm }: { children: ReactElement; perm?: string |
     return <Navigate replace to="/inbox" />;
   }
 
+  if (location.pathname === '/marketing' && new URLSearchParams(location.search).get('smtp') === '1') {
+    return <Navigate replace to="/smtp" />;
+  }
+
   return children;
 }
 
@@ -122,6 +127,7 @@ export default function App() {
       { path: '/role', element: <ManagementPage resource="roles" />, perm: 'role:query' },
       { path: '/invite-code', element: <ManagementPage resource="regKeys" />, perm: 'reg-key:query' },
       { path: '/system-setting', element: <SystemSettingsPage />, perm: 'setting:query' },
+      { path: '/smtp', element: <SmtpPage />, perm: '*' },
       { path: '/marketing', element: <MarketingPage />, perm: '*' },
       { path: '/analysis', element: <AnalysisPage />, perm: 'analysis:query' },
     ],

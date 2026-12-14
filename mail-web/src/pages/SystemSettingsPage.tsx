@@ -21,8 +21,6 @@ import { useTranslation } from 'react-i18next';
 import { deleteBackground, setBackground, setBlackList, settingQuery, settingSet } from '@/api/setting';
 import ConfirmButton from '@/components/ConfirmButton';
 import { EnabledSwitch, HeroSelectField } from '@/components/HeroFormControls';
-import SmtpSettings from '@/components/SmtpSettings';
-import { hasPerm } from '@/lib/permissions';
 import SideDrawer from '@/components/SideDrawer';
 import WorkspaceLayout from '@/components/WorkspaceLayout';
 import { notifyError, notifySuccess } from '@/lib/notify';
@@ -33,7 +31,6 @@ type Settings = Record<string, any>;
 type SectionId = 'site' | 'appearance' | 'mail' | 'storage' | 'push' | 'verification' | 'notice' | 'ai' | 'about';
 type DrawerType =
   | 'background'
-  | 'smtp'
   | 'blacklist'
   | 's3'
   | 'telegram'
@@ -522,13 +519,6 @@ export default function SystemSettingsPage() {
         <SettingRow description={t('noRecipientDesc')} label={t('noRecipientTitle')}>
           <EnabledSwitch value={asNumber(settings.noRecipient, 1)} onChange={(value) => updateSetting('noRecipient', value)} />
         </SettingRow>
-        {hasPerm('*') && (
-          <SettingRow description={t('smtpDesc')} label={t('smtpServer')}>
-            <Button size="sm" variant="outline" onPress={() => openDrawer('smtp')}>
-              {t('manage')}
-            </Button>
-          </SettingRow>
-        )}
         <SettingRow description={t('blackListDesc')} label={t('blackList')}>
           <Button size="sm" variant="outline" onPress={() => openDrawer('blacklist')}>
             {t('manage')}
@@ -748,7 +738,6 @@ export default function SystemSettingsPage() {
         </SideDrawer>
       );
     }
-    if (drawer === 'smtp') return <SmtpSettings close={() => setDrawer(null)} />;
     if (drawer === 'blacklist') {
       return (
         <SideDrawer footer={drawerFooter(saveBlacklist)} onOpenChange={(open) => !open && setDrawer(null)} open title={t('blackList')}>
