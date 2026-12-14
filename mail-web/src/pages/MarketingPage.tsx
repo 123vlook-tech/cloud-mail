@@ -1,15 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@heroui/react';
 import { useAppStore } from '@/store/app-store';
 import WorkspaceLayout from '@/components/WorkspaceLayout';
 import http from '@/lib/http';
 
-const split = (text: string) => text.toLowerCase().split(/[\s,，;；]+/).filter(Boolean);
-const valid = (address: string) =>
-  address.length <= 254 && /^[a-z0-9._%+-]+@([a-z0-9-]+\.)+[a-z]{2,}$/.test(address);
+import CampaignEditor from '@/components/campaign/CampaignEditor';
+import RecipientImport from '@/components/campaign/RecipientImport';
+import { split, valid } from '@/components/campaign/addresses';
 
-const panel = 'rounded-2xl border border-separator bg-surface p-5 space-y-4';
+const panel = 'min-w-0 rounded-2xl border border-separator bg-surface p-5 space-y-4';
 const field = 'block w-full mt-1.5 rounded-xl border border-separator bg-background px-3 py-2.5 text-sm outline-accent';
 const heading = 'text-base font-semibold';
 
@@ -23,6 +23,8 @@ export default function MarketingPage() {
   const [confirmed, setConfirmed] = useState(false);
   const [sample, setSample] = useState('');
   const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [status, setStatus] = useState('尚未发送');
   const account = useAppStore(state => state.currentAccount?.email || '');
   const [senders, setSenders] = useState<{ domain: string; sender: string }[]>([]);
@@ -41,16 +43,17 @@ export default function MarketingPage() {
     }).catch(() => {}).finally(() => setLoading(false));
   }, [account]);
 
-  const addresses = split(people);
-  const unique = [...new Set(addresses)];
-  const blocked = new Set(split(excluded));
-  const usable = unique.filter(valid);
+  const disabled = busy || loading || reading || editing;
+  const addresses = useMemo(() => split(people), [people]);
+  const unique = useMemo(() => [...new Set(addresses)], [addresses]);
+  const blocked = useMemo(() => new Set(split(excluded)), [excluded]);
+  const usable = useMemo(() => unique.filter(valid), [unique]);
   const pending = usable.filter(x => !blocked.has(x) && !submitted.current.has(x));
 
   useEffect(() => () => active.current?.abort(), []);
 
   async function run(test: boolean) {
-    if (loading || active.current || !form.current?.reportValidity()) return;
+    if (disabled || active.current || !form.current?.reportValidity()) return;
     if (!route) return setStatus('该发件域名未配置，请先在左侧「SMTP 服务器」中添加。');
     const values = Object.fromEntries(new FormData(form.current));
     const list = test ? [sample.trim().toLowerCase()] : pending;
@@ -99,7 +102,7 @@ export default function MarketingPage() {
       <div className="mx-auto max-w-5xl space-y-4 text-sm">
         <p className="text-muted">邮件逐封发送，收件人互不可见。请保持页面打开，离开将停止后续投递，刷新会清空已提交记录。</p>
         <form ref={form} autoComplete="off" onSubmit={event => event.preventDefault()}>
-          <fieldset disabled={busy || loading} className="grid min-w-0 gap-4 lg:grid-cols-2 [&_label]:block">
+          <fieldset disabled={disabled} className="grid min-w-0 gap-4 lg:grid-cols-2 [&_label]:block">
             <section className={panel}>
               <h2 className={heading}>01　发件人</h2>
               <label>发件名称（选填）<input className={field} name="name" maxLength={100} placeholder="品牌或公司名称" /></label>
@@ -109,10 +112,14 @@ export default function MarketingPage() {
                 <p className="text-sm text-danger">请先在左侧「SMTP 服务器」中添加{senders.length ? '该' : ''}发件域名。</p>
               )}
               {actualSender !== sender && <p className="break-all text-muted">实际发件邮箱为 {actualSender}</p>}
-              <label>退订接收邮箱（选填）<input className={field} name="unsubscribe" type="email" placeholder="留空时由实际发件邮箱接收退订" /></label>
               <label>邮件页脚（选填）<input className={field} name="address" maxLength={500} placeholder="公司名称和联系地址" /></label>
               <hr className="border-separator" />
-              <h2 className={heading}>02　订阅名单</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className={heading}>02　订阅名单</h2>
+                <RecipientImport busy={disabled} setReading={setReading} people={people}
+                  onChange={value => { setPeople(value); setConfirmed(false); }} />
+              </div>
+              <p className="text-xs text-muted">{reading ? '正在读取表格…' : '支持 XLS、XLSX 和 CSV，单个文件最大 10 MB'}</p>
               <label>收件邮箱
                 <textarea className={field} rows={4} value={people} placeholder="粘贴已订阅邮箱，换行、空格或逗号分隔"
                   onChange={event => { setPeople(event.target.value); setConfirmed(false); }} />
@@ -125,9 +132,7 @@ export default function MarketingPage() {
               <p className="text-muted" aria-live="polite">待发 {pending.length} 人 · 重复 {addresses.length - unique.length} · 无效 {unique.length - usable.length} · 排除或已提交 {usable.length - pending.length}</p>
             </section>
             <section className={panel}>
-              <h2 className={heading}>03　邮件内容</h2>
-              <label>邮件主题<input className={field} name="subject" maxLength={200} required placeholder="输入邮件标题" /></label>
-              <label>纯文本正文<textarea className={field} name="body" maxLength={50000} required rows={11} placeholder="系统会附加退订方式，请手动处理退订请求。" /></label>
+              <CampaignEditor sender={actualSender} disabled={disabled} lock={setEditing} />
               <div className="grid grid-cols-[2fr_1fr] gap-3">
                 <label>测试邮箱<input className={field} value={sample} onChange={event => setSample(event.target.value)} placeholder="先发送给自己" /></label>
                 <label>间隔（秒）<input className={field} name="delay" type="number" min={1} max={3600} defaultValue={3} required /></label>
@@ -139,8 +144,8 @@ export default function MarketingPage() {
         <div className="sticky bottom-0 flex flex-wrap items-center gap-3 rounded-2xl border border-separator bg-surface p-4">
           <output className="min-w-40 flex-1 break-all">{status}</output>
           {busy ? <Button variant="danger" onPress={() => active.current?.abort()}>停止后续发送</Button> : <>
-            <Button variant="secondary" onPress={() => run(true)}>发送测试</Button>
-            <Button onPress={() => run(false)}>确认群发</Button>
+            <Button isDisabled={disabled} variant="secondary" onPress={() => run(true)}>发送测试</Button>
+            <Button isDisabled={disabled} onPress={() => run(false)}>确认群发</Button>
           </>}
         </div>
       </div>

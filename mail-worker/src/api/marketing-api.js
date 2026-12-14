@@ -1,4 +1,7 @@
 import { bodyLimit } from 'hono/body-limit';
+import { renderCampaign } from '../service/campaign-content';
+import { listTemplates, readTemplate, saveTemplate, deleteTemplate } from '../service/campaign-templates';
+import BizError from '../error/biz-error';
 import app from '../hono/hono';
 import result from '../model/result';
 import { listProfiles, loadProfile } from '../service/smtp-settings';
@@ -19,12 +22,31 @@ app.get('/marketing/senders', async c => {
 	return c.json(result.ok(profiles.map(({ domain, sender }) => ({ domain, sender }))));
 });
 
-app.post('/marketing/send', bodyLimit({
-	maxSize: 256000,
+const contentLimit = bodyLimit({
+	maxSize: 320000,
 	onError: c => c.json(result.fail('邮件内容过长', 400))
-}), async c => {
-	const mail = await c.req.json().catch(() => null);
-	if (!mail) return c.json(result.fail('无效的请求', 400));
+});
+
+async function input(c) {
+	const data = await c.req.json().catch(() => null);
+	if (!data || typeof data !== 'object' || Array.isArray(data)) throw new BizError('无效的请求', 400);
+	return data;
+}
+
+app.post('/marketing/preview', contentLimit, async c => c.json(result.ok(renderCampaign(await input(c), false))));
+app.get('/marketing/templates', async c => c.json(result.ok(await listTemplates(c.env.db))));
+app.get('/marketing/templates/:id', async c => c.json(result.ok(await readTemplate(c.env.db, c.req.param('id')))));
+app.post('/marketing/templates', contentLimit, async c => c.json(result.ok(await saveTemplate(c.env.db, await input(c)))));
+app.put('/marketing/templates/:id', contentLimit, async c => {
+	return c.json(result.ok(await saveTemplate(c.env.db, await input(c), c.req.param('id'))));
+});
+app.delete('/marketing/templates/:id', async c => {
+	await deleteTemplate(c.env.db, c.req.param('id'));
+	return c.json(result.ok());
+});
+
+app.post('/marketing/send', contentLimit, async c => {
+	const mail = await input(c);
 	if (['profile', 'host', 'port', 'mode', 'user', 'password'].some(key => Object.hasOwn(mail, key))) {
 		return c.json(result.fail('发件服务器已改为按域名自动匹配，请刷新页面后重试', 400));
 	}

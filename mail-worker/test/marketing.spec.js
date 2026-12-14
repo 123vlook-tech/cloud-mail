@@ -1,5 +1,6 @@
 import { env, SELF } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
+import { renderCampaign } from '../src/service/campaign-content';
 import PostalMime from 'postal-mime';
 import { loadProfile, saveProfile } from '../src/service/smtp-settings';
 import { sendSmtp, testConnection, sendMarketing } from '../src/service/smtp';
@@ -40,12 +41,12 @@ describe('SMTP submissions', () => {
 		expect(tls.writes[1]).toMatch(/^AUTH PLAIN /);
 		expect(tls.writes[3]).toBe('RCPT TO:<one@example.com>\r\n');
 		const data = tls.writes[5];
-		expect(data).toContain('List-Unsubscribe: <mailto:bye@example.com?subject=unsubscribe>');
+		expect(data).not.toContain('List-Unsubscribe:');
 		expect(data).toContain('To: one@example.com\r\n');
 		const encoded = data.split('\r\n\r\n')[1].split('\r\n.')[0];
 		const decoded = new TextDecoder().decode(Uint8Array.from(atob(encoded), c => c.charCodeAt(0)));
 		expect(decoded).toContain('正文\r\n.\r\n下一行');
-		expect(decoded).toContain('公司地址');
+		expect(decoded).toBe('正文\r\n.\r\n下一行\r\n\r\n—\r\n公司地址');
 		expect(tls.close).toHaveBeenCalled();
 	});
 
@@ -53,10 +54,29 @@ describe('SMTP submissions', () => {
 		const tls = mockSocket(['220 ready\r\n250 AUTH PLAIN\r\n235 ok\r\n250 ok\r\n250 ok\r\n354 data\r\n250 queued\r\n']);
 		await sendMarketing({ ...mail, mode: 'tls', name: undefined, address: value, unsubscribe: value }, () => tls);
 		const data = tls.writes[5];
-		expect(data).toContain('List-Unsubscribe: <mailto:news@example.com?subject=unsubscribe>');
+		expect(data).not.toContain('List-Unsubscribe:');
 		const parsed = await new PostalMime().parse(data);
 		expect(parsed.from.address).toBe(mail.sender);
-		expect(parsed.text.trim().replaceAll('\r\n', '\n')).toBe(mail.body + '\n\n—\n退订请发邮件至 news@example.com，主题为 unsubscribe。');
+		expect(parsed.text.trim().replaceAll('\r\n', '\n')).toBe(mail.body);
+	});
+
+	it('previews and submits the same HTML with escaped footer and plain text alternative', async () => {
+		const html = {
+			...mail, mode: 'tls', format: 'html', address: '<footer>',
+			body: '<html><head><title>News</title></head><body><h2 onclick="bad()">本周</h2><script>bad()</script><a href="https://example.com">详情</a></body></html>'
+		};
+		const preview = renderCampaign(html);
+		expect(preview.html).not.toMatch(/script|onclick|bad\(\)|退订/i);
+		expect(preview.html).toContain('&lt;footer&gt;');
+		expect(preview.text).toContain('详情 (https://example.com)');
+		const tls = mockSocket(['220 ready\r\n250 AUTH PLAIN\r\n235 ok\r\n250 ok\r\n250 ok\r\n354 data\r\n250 queued\r\n']);
+		await sendMarketing(html, () => tls);
+		const raw = tls.writes.slice(5, -1).join('');
+		expect(raw).not.toContain('List-Unsubscribe:');
+		const parsed = await new PostalMime().parse(raw);
+		const normalize = value => value.trim().replaceAll('\r\n', '\n');
+		expect(normalize(parsed.html)).toBe(normalize(preview.html));
+		expect(normalize(parsed.text)).toBe(normalize(preview.text));
 	});
 
 	it('supports implicit TLS and does not expose server text on login failure', async () => {
@@ -126,7 +146,7 @@ describe('SMTP submissions', () => {
 		expect(socket.writes).toEqual(['EHLO example.com\r\n', 'STARTTLS\r\n']);
 	});
 
-	it.each([{ unsubscribe: 'invalid' }, { address: 'a'.repeat(501) }, { port: 25 }, { subject: 'a\r\nBcc: b@example.com' }, { to: 'a@example.com,b@example.com' }])(
+	it.each([{ format: 'unknown' }, { address: 'a'.repeat(501) }, { port: 25 }, { subject: 'a\r\nBcc: b@example.com' }, { to: 'a@example.com,b@example.com' }])(
 		'rejects invalid mail before connecting: %o', async change => {
 			const dial = vi.fn();
 			await expect(sendMarketing({ ...mail, ...change }, dial)).rejects.toThrow();
@@ -158,11 +178,40 @@ describe('marketing route', () => {
 	const config = { domain: 'example.com', host: 'smtp.example.com', port: 2525, mode: 'starttls', sender: '' };
 	const credentials = { user: 'smtp-user', password: 'fake-password-for-test' };
 
-	it.each([['GET', '/marketing/senders'], ['GET', '/smtp/profiles'], ['PUT', '/smtp/profiles'], ['DELETE', '/smtp/profiles'], ['POST', '/smtp/test']])(
+	it.each([['POST', '/marketing/preview'], ['GET', '/marketing/templates'], ['POST', '/marketing/templates'],
+		['PUT', '/marketing/templates/1'], ['GET', '/marketing/templates/1'], ['DELETE', '/marketing/templates/1'], ['GET', '/marketing/senders'], ['GET', '/smtp/profiles'], ['PUT', '/smtp/profiles'], ['DELETE', '/smtp/profiles'], ['POST', '/smtp/test']])(
 		'restricts %s %s to the administrator', async (method, path) => {
 			expect((await request('other@example.com', path, method)).code).toBe(403);
 		}
 	);
+
+	it('previews drafts without SMTP credentials or campaign recipients', async () => {
+		const preview = data => request(env.admin, '/marketing/preview', 'POST', data);
+		expect((await preview({ body: '自定义内容' })).data).toEqual({ text: '自定义内容' });
+		const html = (await preview({ format: 'html', body: '<p>你好</p><iframe src="evil"></iframe>' })).data;
+		expect(html.html).toContain('<p>你好</p>');
+		expect(html.html).not.toContain('iframe');
+		expect((await preview({ format: 'html', body: '<script>bad()</script>' })).code).toBe(400);
+		expect((await preview({ body: 'a'.repeat(50001) })).code).toBe(400);
+	});
+
+	it('stores, lists, edits and deletes only template content for the administrator', async () => {
+		const path = '/marketing/templates';
+		const draft = { name: '新品', subject: '上市', body: '<p>欢迎</p>', format: 'html' };
+		expect((await request(env.admin, path, 'GET')).data).toEqual([]);
+		const saved = await request(env.admin, path, 'POST', { ...draft, to: 'nobody@example.com', password: 'private' });
+		expect(saved.code).toBe(200);
+		const id = saved.data.id;
+		const url = path + '/' + id;
+		expect((await request(env.admin, path, 'GET')).data).toEqual([{ name: draft.name, id, format: 'html' }]);
+		expect((await request(env.admin, url, 'GET')).data).toEqual({ ...draft, id });
+		expect((await request(env.admin, path, 'POST', draft)).code).toBe(409);
+		expect((await request(env.admin, path, 'POST', { ...draft, name: '' })).code).toBe(400);
+		expect((await request(env.admin, url, 'PUT', { ...draft, subject: '修改' })).code).toBe(200);
+		expect((await request(env.admin, url, 'GET')).data.subject).toBe('修改');
+		expect((await request(env.admin, url, 'DELETE')).code).toBe(200);
+		expect((await request(env.admin, url, 'GET')).code).toBe(404);
+	});
 
 	it('rejects wildcard profiles and ignores retired wildcard rows', async () => {
 		await expect(saveProfile(env, { ...config, ...credentials, domain: '*' })).rejects.toThrow('发件域名');

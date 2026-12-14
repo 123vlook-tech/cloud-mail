@@ -74,7 +74,7 @@ function multipart(type, parts) {
 	};
 }
 
-export function makeMessage({ sender, name, recipients, subject, text = '', html, attachments = [], replyTo, inReplyTo, unsubscribe }) {
+export function makeMessage({ sender, name, recipients, subject, text = '', html, attachments = [], replyTo, inReplyTo }) {
 	if (!Array.isArray(recipients) || !recipients.length) throw new BizError('请填写收件人', 400);
 	[sender, ...recipients].forEach(checkAddress);
 	const id = '<' + crypto.randomUUID() + '@' + sender.split('@')[1] + '>';
@@ -95,10 +95,6 @@ export function makeMessage({ sender, name, recipients, subject, text = '', html
 		if (/^[^<>\s\x00-\x1f\x7f]{1,950}$/.test(parent)) {
 			headers.push('In-Reply-To: <' + parent + '>', 'References: <' + parent + '>');
 		}
-	}
-	if (unsubscribe) {
-		checkAddress(unsubscribe);
-		headers.push('List-Unsubscribe: <mailto:' + unsubscribe + '?subject=unsubscribe>');
 	}
 	let body = textPart('plain', text || '');
 	if (html) body = multipart('alternative', [body, textPart('html', html)]);
