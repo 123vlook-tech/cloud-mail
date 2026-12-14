@@ -12,7 +12,10 @@ async function get(path) {
   const response = await fetch(url + path, {
     redirect: 'error', headers: { Authorization: 'Bearer ' + token },
   });
-  if (!response.ok) throw new Error('Cannot read existing Worker (HTTP ' + response.status + '). Check NAME and Workers Scripts access.');
+  if (!response.ok) {
+    const detail = response.status === 404 ? 'Check NAME and CLOUDFLARE_ACCOUNT_ID.' : 'Check API token and Workers Scripts access.';
+    throw new Error('Cannot read existing Worker (HTTP ' + response.status + '). ' + detail);
+  }
   return (await response.json()).result;
 }
 
@@ -49,12 +52,17 @@ export function versionConfig(workerName, resources) {
 }
 
 async function update() {
-  if (!token || !/^[a-f0-9]{32}$/i.test(account || '') || !/^[a-z0-9-]+$/.test(name || '')) {
-    throw new Error('Check CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_WORKER_NAME.');
-  }
+  const missing = [];
+  if (!token) missing.push('CLOUDFLARE_API_TOKEN');
+  if (!account) missing.push('CLOUDFLARE_ACCOUNT_ID');
+  if (!name) missing.push('NAME');
+  if (missing.length) throw new Error('Missing deployment settings: ' + missing.join(', '));
+  if (!/^[a-f0-9]{32}$/i.test(account)) throw new Error('Invalid CLOUDFLARE_ACCOUNT_ID format');
+  if (!/^[a-z0-9-]+$/.test(name)) throw new Error('Invalid Worker NAME format');
   const previous = await current();
   const { resources } = await get('/versions/' + previous);
   const config = versionConfig(name, resources);
+  if (process.argv.includes('--check')) return;
   const dir = mkdtempSync(resolve(root, 'node_modules/.cloud-mail-update-'));
   const path = resolve(dir, 'wrangler.json');
   const output = resolve(dir, 'upload.jsonl');
@@ -82,4 +90,11 @@ async function update() {
   console.log('Active version:', id);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await update();
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    await update();
+  } catch (error) {
+    console.error('::error::' + error.message.replace(/[\r\n]/g, ' '));
+    process.exitCode = 1;
+  }
+}

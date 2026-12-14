@@ -33,6 +33,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Check existing Worker and bindings
+        working-directory: mail-worker
+        env:
+          CLOUDFLARE_WORKER_NAME: ${{ secrets.NAME || vars.NAME || 'cloud-mail' }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || vars.CLOUDFLARE_API_TOKEN }}
+        run: node update-existing.mjs --check
       - run: pnpm --prefix mail-web install --frozen-lockfile
       - run: pnpm --prefix mail-worker install --frozen-lockfile
       - run: pnpm --prefix mail-web run build
