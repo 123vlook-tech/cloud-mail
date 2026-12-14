@@ -1,6 +1,8 @@
 import { env, SELF } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { sendMarketing } from '../src/service/marketing-smtp';
+import PostalMime from 'postal-mime';
+import { loadProfile, saveProfile } from '../src/service/smtp-settings';
+import { sendSmtp, testConnection, sendMarketing } from '../src/service/smtp';
 import jwt from '../src/utils/jwt-utils';
 import KvConst from '../src/const/kv-const';
 
@@ -56,6 +58,44 @@ describe('SMTP submissions', () => {
 		expect(tls.close).toHaveBeenCalled();
 	});
 
+	it('tests the configured port with encryption and no message', async () => {
+		const tls = mockSocket(['220 ready\r\n250 AUTH PLAIN\r\n235 ok\r\n']);
+		const dial = vi.fn(() => tls);
+		await testConnection({ ...mail, mode: 'tls', port: 2465 }, dial);
+		expect(dial).toHaveBeenCalledWith({ hostname: mail.host, port: 2465 }, { secureTransport: 'on' });
+		expect(tls.writes).toHaveLength(2);
+		expect(tls.writes[1]).toMatch(/^AUTH PLAIN /);
+	});
+
+	it('does not submit DATA when any recipient was rejected', async () => {
+		const tls = mockSocket(['220 ready\r\n250 AUTH PLAIN\r\n235 ok\r\n250 ok\r\n250 ok\r\n550 refused\r\n']);
+		await expect(sendSmtp({ ...mail, mode: 'tls' }, {
+			sender: mail.sender, recipients: [mail.to, 'another@example.com'], subject: mail.subject
+		}, () => tls)).rejects.toThrow('550');
+		expect(tls.writes.join('')).not.toContain('DATA');
+	});
+
+	it('round-trips a regular reply with Unicode, an inline image and an attachment', async () => {
+		const tls = mockSocket(['220 ready\r\n250 AUTH PLAIN\r\n235 ok\r\n250 ok\r\n250 ok\r\n354 data\r\n250 queued\r\n']);
+		const subject = '测试邮件💌'.repeat(12);
+		const id = await sendSmtp({ ...mail, mode: 'tls' }, {
+			name: mail.name, sender: mail.sender, recipients: [mail.to], subject,
+			text: '正文', html: '<img src="cid:logo">', replyTo: 'replies@example.com', inReplyTo: '<abc@example.com>',
+			attachments: [
+				{ filename: 'logo.png', mimeType: 'image/png', contentId: 'logo', content: new Uint8Array([1, 2, 3]).buffer },
+				{ filename: '文件.txt', content: 'YWJjZA==' }
+			]
+		}, () => tls);
+		const parsed = await new PostalMime().parse(tls.writes.slice(5, -1).join(''));
+		expect(parsed).toMatchObject({ subject, messageId: id, inReplyTo: '<abc@example.com>' });
+		expect(parsed.replyTo[0].address).toBe('replies@example.com');
+		expect(parsed.html).toContain('cid:logo');
+		expect(parsed.text.trim()).toBe('正文');
+		expect(parsed.attachments[0].contentId).toBe('<logo>');
+		expect(parsed.attachments[1].filename).toBe('文件.txt');
+		expect(new TextDecoder().decode(parsed.attachments[1].content)).toBe('abcd');
+	});
+
 	it('never authenticates over plaintext if STARTTLS fails', async () => {
 		const socket = mockSocket(['220 ready\r\n250 AUTH LOGIN\r\n454 not available\r\n']);
 		await expect(sendMarketing(mail, () => socket)).rejects.toThrow('454');
@@ -72,7 +112,7 @@ describe('SMTP submissions', () => {
 });
 
 describe('marketing route', () => {
-	async function post(email) {
+	async function request(email, path = '/marketing/send', method = 'POST', data = {}) {
 		const headers = { 'Content-Type': 'application/json' };
 		if (email) {
 			const userId = 42;
@@ -82,11 +122,38 @@ describe('marketing route', () => {
 				user: { email, userId }, tokens: [token], refreshTime: new Date().toISOString()
 			}));
 		}
-		const response = await SELF.fetch('https://example.com/api/marketing/send', { method: 'POST', headers, body: '{}' });
-		return (await response.json()).code;
+		const body = ['POST', 'PUT'].includes(method) ? JSON.stringify(data) : undefined;
+		const response = await SELF.fetch('https://example.com/api' + path, { method, headers, body });
+		return response.json();
 	}
 
-	it('requires login', async () => expect(await post()).toBe(401));
-	it('rejects non-admin sessions', async () => expect(await post('someone@example.com')).toBe(403));
-	it('checks the admin payload', async () => expect(await post(env.admin)).toBe(400));
+	it('requires login', async () => expect((await request()).code).toBe(401));
+	it('rejects non-admin sessions', async () => expect((await request('someone@example.com')).code).toBe(403));
+	it('checks the admin payload', async () => expect((await request(env.admin)).code).toBe(400));
+
+	const config = { domain: '*', host: 'smtp.example.com', port: 2525, mode: 'starttls', sender: '' };
+	const credentials = { user: 'smtp-user', password: 'fake-password-for-test' };
+
+	it.each([['GET', '/smtp/profiles'], ['PUT', '/smtp/profiles'], ['DELETE', '/smtp/profiles'], ['POST', '/smtp/test']])(
+		'restricts %s %s to the administrator', async (method, path) => {
+			expect((await request('other@example.com', path, method)).code).toBe(403);
+		}
+	);
+
+	it('saves encrypted settings, lists metadata only, tests routing and removes profiles', async () => {
+		const path = '/smtp/profiles';
+		expect((await request(env.admin, path, 'GET')).data).toEqual([]);
+		const profile = { ...config, ...credentials };
+		expect((await request(env.admin, path, 'PUT', profile)).data).toEqual([config]);
+		expect((await request(env.admin, path, 'GET')).data).toEqual([config]);
+		const row = await env.db.prepare('SELECT * FROM smtp_profiles').first();
+		expect(new TextDecoder().decode(new Uint8Array(row.credentials))).not.toContain(credentials.password);
+		await saveProfile(env, { ...profile, domain: 'Foo.Example.com', host: 'other.example.com' });
+		expect(await loadProfile(env, 'foo.example.com', true)).toMatchObject({ ...credentials, host: 'other.example.com' });
+		expect(await loadProfile(env, 'bar.example.com', true)).toMatchObject({ ...credentials, host: config.host });
+		await expect(loadProfile(env, 'bar.example.com')).rejects.toThrow('未配置');
+		expect((await request(env.admin, path + '?domain=foo.example.com', 'DELETE')).data).toEqual([config]);
+		await env.db.prepare('UPDATE smtp_profiles SET host=?').bind('swapped.example.com').run();
+		await expect(loadProfile(env, '*')).rejects.toThrow('无法解密');
+	});
 });

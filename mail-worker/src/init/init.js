@@ -416,10 +416,8 @@ const dbInit = {
 		const ADD_COLUMN_SQL_LIST = [
 			`ALTER TABLE email ADD COLUMN type INTEGER NOT NULL DEFAULT 0;`,
 			`ALTER TABLE email ADD COLUMN status INTEGER NOT NULL DEFAULT 0;`,
-			`ALTER TABLE email ADD COLUMN resend_email_id TEXT;`,
 			`ALTER TABLE email ADD COLUMN message TEXT;`,
 
-			`ALTER TABLE setting ADD COLUMN resend_tokens TEXT NOT NULL DEFAULT '{}';`,
 			`ALTER TABLE setting ADD COLUMN send INTEGER NOT NULL DEFAULT 0;`,
 			`ALTER TABLE setting ADD COLUMN r2_domain TEXT;`,
 			`ALTER TABLE setting ADD COLUMN site_key TEXT;`,

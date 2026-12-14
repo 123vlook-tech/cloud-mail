@@ -51,7 +51,7 @@ With only one domain, you can create multiple different email addresses, similar
 
 - **💻 Responsive Design**: Automatically adapts to both desktop and most mobile browsers.
 
-- **📧 Email Sending**: Integrated with Resend, supporting bulk email sending and attachments.
+- **📧 Email Sending**: Configure SMTP for outgoing mail, replies, attachments and bulk mail.
 
 - **🛡️ Admin Features**: Admin controls for user and email management with RBAC-based access control.
 
@@ -83,7 +83,7 @@ With only one domain, you can create multiple different email addresses, similar
 
 - **UI Framework**: [HeroUI](https://www.heroui.com/)
 
-- **Email Service**: [Resend](https://resend.com/)
+- **Email Service**: Custom SMTP (including Postal)
 
 - **Cache**: [Cloudflare KV](https://developers.cloudflare.com/kv/)
 
@@ -324,3 +324,12 @@ This project is licensed under the [MIT](LICENSE) license.
 ## Communication
 
 [Telegram](https://t.me/cloud_mail_tg)
+
+
+## SMTP setup
+
+As administrator, open SMTP settings in System Settings or the bulk mail page (`/marketing`). Set a default server and optionally override it per sender domain. Local recipients are delivered internally. When a fixed sender is set, ordinary outgoing mail uses the original mailbox for replies.
+
+Use a direct DNS hostname with a trusted certificate and PLAIN or LOGIN authentication. Select STARTTLS (typically 587 or 2525) or implicit TLS (typically 465). Custom ports are supported except port 25. The connection test authenticates without sending mail. Saving creates the D1 table `smtp_profiles` and encrypts credentials with AES-GCM using a key derived from `smtp_encryption_key` or, by default, `jwt_secret`. Re-enter credentials after rotating that key.
+
+Bulk mail can also use temporary credentials. Send a test to yourself first. Use opt-in lists and manually exclude unsubscribes, complaints and bounces. Keep the page open during submission. Refreshing clears submission history. Check the provider logs for delivery before retrying.

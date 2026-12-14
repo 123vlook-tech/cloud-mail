@@ -16,11 +16,13 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { deleteBackground, setBackground, setBlackList, settingQuery, settingSet } from '@/api/setting';
 import ConfirmButton from '@/components/ConfirmButton';
 import { EnabledSwitch, HeroSelectField } from '@/components/HeroFormControls';
+import SmtpSettings from '@/components/SmtpSettings';
+import { hasPerm } from '@/lib/permissions';
 import SideDrawer from '@/components/SideDrawer';
 import WorkspaceLayout from '@/components/WorkspaceLayout';
 import { notifyError, notifySuccess } from '@/lib/notify';
@@ -31,7 +33,7 @@ type Settings = Record<string, any>;
 type SectionId = 'site' | 'appearance' | 'mail' | 'storage' | 'push' | 'verification' | 'notice' | 'ai' | 'about';
 type DrawerType =
   | 'background'
-  | 'resend'
+  | 'smtp'
   | 'blacklist'
   | 's3'
   | 'telegram'
@@ -99,7 +101,6 @@ export default function SystemSettingsPage() {
   const { t } = useTranslation();
   const setStoreSettings = useAppStore((state) => state.setSettings);
   const setDomainList = useAppStore((state) => state.setDomainList);
-  const domainList = useAppStore((state) => state.domainList);
   const [active, setActive] = useState<SectionId>('site');
   const [settings, setSettings] = useState<Settings>({});
   const [loading, setLoading] = useState(true);
@@ -107,11 +108,6 @@ export default function SystemSettingsPage() {
   const [drawer, setDrawer] = useState<DrawerType | null>(null);
   const [form, setForm] = useState<Settings>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const knownDomainList = useMemo(() => {
-    const list = Array.isArray(settings.domainList) ? settings.domainList : domainList;
-    return list.length ? list : [];
-  }, [domainList, settings.domainList]);
 
   async function loadSettings(showSpinner = true) {
     if (showSpinner) setLoading(true);
@@ -155,13 +151,6 @@ export default function SystemSettingsPage() {
       setForm({
         background: settings.background?.startsWith?.('http') ? settings.background : '',
         preview: cvtR2Url(settings.background),
-      });
-    }
-    if (type === 'resend') {
-      setForm({
-        domain: knownDomainList[0] || '',
-        token: '',
-        resendTokens: { ...(settings.resendTokens || {}) },
       });
     }
     if (type === 'blacklist') {
@@ -533,15 +522,13 @@ export default function SystemSettingsPage() {
         <SettingRow description={t('noRecipientDesc')} label={t('noRecipientTitle')}>
           <EnabledSwitch value={asNumber(settings.noRecipient, 1)} onChange={(value) => updateSetting('noRecipient', value)} />
         </SettingRow>
-        <SettingRow description={settings.hasCfEmail ? t('cloudflareEmailSending') : t('resendTokenDesc')} label={settings.hasCfEmail ? t('cloudflareEmailSending') : t('resendToken')}>
-          {settings.hasCfEmail ? (
-            <StatusChip active>{t('enabled')}</StatusChip>
-          ) : (
-            <Button size="sm" variant="outline" onPress={() => openDrawer('resend')}>
+        {hasPerm('*') && (
+          <SettingRow description={t('smtpDesc')} label={t('smtpServer')}>
+            <Button size="sm" variant="outline" onPress={() => openDrawer('smtp')}>
               {t('manage')}
             </Button>
-          )}
-        </SettingRow>
+          </SettingRow>
+        )}
         <SettingRow description={t('blackListDesc')} label={t('blackList')}>
           <Button size="sm" variant="outline" onPress={() => openDrawer('blacklist')}>
             {t('manage')}
@@ -761,49 +748,7 @@ export default function SystemSettingsPage() {
         </SideDrawer>
       );
     }
-    if (drawer === 'resend') {
-      const tokens = form.resendTokens || {};
-      return (
-        <SideDrawer footer={drawerFooter(saveResendToken)} onOpenChange={(open) => !open && setDrawer(null)} open title={t('resendToken')}>
-          <div className="space-y-4">
-            <Field label={t('domain')}>
-              <HeroSelectField
-                onChange={(value) => updateForm('domain', value)}
-                options={knownDomainList.map((domain) => ({ label: domain, value: domain }))}
-                placeholder={t('domain')}
-                value={asString(form.domain)}
-              />
-            </Field>
-            <TextInput label="Token" onChange={(value) => updateForm('token', value)} value={asString(form.token)} />
-            <div className="space-y-2">
-              <div className="text-sm font-medium text-muted">{t('resendTokenList')}</div>
-              {Object.keys(tokens).length ? (
-                Object.entries(tokens).map(([domain, token]) => (
-                  <div className="flex items-center justify-between gap-3 rounded-xl bg-surface-secondary px-3 py-2 text-sm" key={domain}>
-                    <span className="min-w-0 truncate">{domain}</span>
-                    <span className="min-w-0 truncate text-muted">{String(token)}</span>
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="outline"
-                      onPress={() => {
-                        const next = { ...tokens };
-                        delete next[domain];
-                        updateForm('resendTokens', next);
-                      }}
-                    >
-                      <X className="size-4" />
-                    </Button>
-                  </div>
-                ))
-              ) : (
-                <p className="text-sm text-muted">{t('noMoreData')}</p>
-              )}
-            </div>
-          </div>
-        </SideDrawer>
-      );
-    }
+    if (drawer === 'smtp') return <SmtpSettings close={() => setDrawer(null)} />;
     if (drawer === 'blacklist') {
       return (
         <SideDrawer footer={drawerFooter(saveBlacklist)} onOpenChange={(open) => !open && setDrawer(null)} open title={t('blackList')}>
@@ -957,14 +902,6 @@ export default function SystemSettingsPage() {
         />
       </SideDrawer>
     );
-  }
-
-  async function saveResendToken() {
-    const tokens = { ...(form.resendTokens || {}) };
-    const domain = asString(form.domain).replace(/^@/, '');
-    const token = asString(form.token).trim();
-    if (domain && token) tokens[domain] = token;
-    await savePatch({ resendTokens: tokens }, { closeDrawer: true });
   }
 
   function drawerFooter(onSave: () => Promise<void> | void) {

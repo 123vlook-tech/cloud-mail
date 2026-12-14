@@ -2,7 +2,7 @@ import { Avatar, Button, Spinner } from '@heroui/react';
 import { Mail, Moon, Sun } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { login, register } from '@/api/login';
 import { loginUserInfo } from '@/api/my';
 import { oauthBindUser, oauthLinuxDoLogin } from '@/api/oauth';
@@ -14,6 +14,7 @@ import { useAppStore } from '@/store/app-store';
 export default function LoginPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const from = useLocation().state?.from;
   const [searchParams] = useSearchParams();
   const settings = useAppStore((state) => state.settings);
   const domainList = useAppStore((state) => state.domainList);
@@ -91,7 +92,8 @@ export default function LoginPage() {
     setUser(user);
     setCurrentAccount(user.account || null);
     notifySuccess(t('loginBtn'));
-    navigate('/inbox', { replace: true });
+    const marketing = from?.pathname === '/marketing' && user.permKeys?.includes('*');
+    navigate(marketing ? (from.search === '?smtp=1' ? '/marketing?smtp=1' : '/marketing') : '/inbox', { replace: true });
   }
 
   async function submit() {

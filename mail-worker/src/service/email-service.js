@@ -7,8 +7,9 @@ import settingService from './setting-service';
 import accountService from './account-service';
 import BizError from '../error/biz-error';
 import emailUtils from '../utils/email-utils';
-import fileUtils from '../utils/file-utils';
-import { Resend } from 'resend';
+import { sendSmtp } from './smtp';
+import { loadProfile } from './smtp-settings';
+import { checkAddress } from './smtp-message';
 import attService from './att-service';
 import { parseHTML } from 'linkedom';
 import userService from './user-service';
@@ -204,7 +205,7 @@ const emailService = {
 			attachments = [] //附件
 		} = params;
 
-		const { resendTokens, r2Domain, send, domainList } = await settingService.query(c);
+		const { r2Domain, send, domainList } = await settingService.query(c);
 
 		let { imageDataList, html } = await attService.toImageUrlHtml(c, content);
 
@@ -216,11 +217,16 @@ const emailService = {
 		const userRow = await userService.selectById(c, userId);
 		const roleRow = await roleService.selectById(c, userRow.type);
 
-		//判断接收方是不是全部为站内邮箱
-		const allInternal = receiveEmail.every(email => {
-			const domain = '@' + emailUtils.getDomain(email);
-			return domainList.includes(domain);
-		});
+		if (!Array.isArray(receiveEmail) || !receiveEmail.length) throw new BizError('请填写收件人', 400);
+		receiveEmail.forEach(checkAddress);
+		const internal = [];
+		const external = [];
+		const domains = new Set(domainList.map(d => d.toLowerCase()));
+		for (const address of receiveEmail) {
+			const local = domains.has('@' + emailUtils.getDomain(address).toLowerCase());
+			(local ? internal : external).push(address);
+		}
+		const allInternal = external.length === 0;
 
 		if (c.env.admin !== userRow.email) {
 
@@ -269,14 +275,8 @@ const emailService = {
 
 		}
 
-		const domain = emailUtils.getDomain(accountRow.email);
-		const resendToken = resendTokens[domain];
-		const useCloudflareEmail = !!c.env.email;
-
-		//如果接收方存在站外邮箱，又没有发信服务
-		if (!useCloudflareEmail && !resendToken && !allInternal) {
-			throw new BizError(t('noSendProvider'));
-		}
+		if (imageDataList.length > 10) throw new BizError(t('imageAttLimit'));
+		if (!Array.isArray(attachments) || attachments.length > 10) throw new BizError(t('attLimit'));
 
 		//没有发件人名字自动截取
 		if (!name) {
@@ -298,44 +298,16 @@ const emailService = {
 
 		}
 
-		let sendResult = {};
-
-		//存在站外邮箱时，如果配置了 Cloudflare Email Service 就优先使用，否则使用 Resend
+		let messageId;
 		if (!allInternal) {
-
-			if (useCloudflareEmail) {
-				sendResult = await this.sendByCloudflareEmail(c, {
-					name,
-					accountEmail: accountRow.email,
-					receiveEmail,
-					subject,
-					text,
-					html,
-					attachments: [...imageDataList, ...attachments],
-					sendType,
-					messageId: emailRow.messageId
-				});
-			} else {
-				sendResult = await this.sendByResend(resendToken, {
-					name,
-					accountEmail: accountRow.email,
-					receiveEmail,
-					subject,
-					text,
-					html,
-					attachments: [...imageDataList, ...attachments],
-					sendType,
-					messageId: emailRow.messageId
-				});
-			}
-
-		}
-
-		const { data, error } = sendResult;
-
-
-		if (error) {
-			throw new BizError(error.message);
+			const profile = await loadProfile(c.env, emailUtils.getDomain(accountRow.email), true);
+			messageId = await sendSmtp(profile, {
+				name, sender: profile.sender || accountRow.email,
+				replyTo: profile.sender ? accountRow.email : undefined,
+				recipients: external, subject, text, html,
+				inReplyTo: emailRow.messageId,
+				attachments: [...imageDataList, ...attachments]
+			});
 		}
 
 		imageDataList = imageDataList.map(item => ({...item, contentId: `<${item.contentId}>`}))
@@ -351,10 +323,10 @@ const emailService = {
 		emailData.content = html;
 		emailData.text = text;
 		emailData.accountId = accountId;
-		emailData.status = useCloudflareEmail ? emailConst.status.DELIVERED : emailConst.status.SENT;
+		emailData.status = emailConst.status.SENT;
 		emailData.type = emailConst.type.SEND;
 		emailData.userId = userId;
-		emailData.resendEmailId = data?.id;
+		if (messageId) emailData.messageId = messageId;
 
 		const recipient = [];
 
@@ -379,26 +351,20 @@ const emailService = {
 
 		//保存内嵌附件
 		if (imageDataList.length > 0) {
-			if (imageDataList.length > 10) {
-				throw new BizError(t('imageAttLimit'));
-			}
 			await attService.saveArticleAtt(c, imageDataList, userId, accountId, emailResult.emailId);
 		}
 
 		//保存普通附件
 		if (attachments?.length > 0) {
-			if (attachments.length > 10) {
-				throw new BizError(t('attLimit'));
-			}
 			await attService.saveSendAtt(c, attachments, userId, accountId, emailResult.emailId);
 		}
 
 		const attList = await attService.selectByEmailIds(c, [emailResult.emailId]);
 		emailResult.attList = attList;
 
-		//如果全是站内接收方，直接写入数据库
-		if (allInternal) {
-			await this.HandleOnSiteEmail(c, receiveEmail, emailResult, attList);
+		// Keep local recipients out of the external SMTP envelope, even on mixed sends.
+		if (internal.length) {
+			await this.HandleOnSiteEmail(c, internal, emailResult, attList, allInternal);
 		}
 
 		const dateStr = dayjs().format('YYYY-MM-DD');
@@ -415,173 +381,8 @@ const emailService = {
 		return [ emailResult ];
 	},
 
-	async sendByCloudflareEmail(c, params) {
-		const sendForm = {
-			from: { email: params.accountEmail, name: params.name },
-			to: [...params.receiveEmail],
-			subject: params.subject
-		};
-
-		if (params.text) {
-			sendForm.text = params.text;
-		}
-
-		if (params.html) {
-			sendForm.html = params.html;
-		}
-
-		const attachments = await this.toCloudflareAttachments(params.attachments);
-		if (attachments.length > 0) {
-			sendForm.attachments = attachments;
-		}
-
-		if (params.sendType === 'reply' && params.messageId) {
-			sendForm.headers = {
-				'in-reply-to': params.messageId,
-				'references': params.messageId
-			};
-		}
-
-		const result = await c.env.email.send(sendForm);
-
-		return {
-			data: {
-				id: result.messageId
-			}
-		};
-	},
-
-	async sendByResend(resendToken, params) {
-		const resend = new Resend(resendToken);
-
-		const sendForm = {
-			from: `${params.name} <${params.accountEmail}>`,
-			to: [...params.receiveEmail],
-			subject: params.subject,
-			text: params.text,
-			html: params.html,
-			attachments: await this.toResendAttachments(params.attachments)
-		};
-
-		if (params.sendType === 'reply') {
-			sendForm.headers = {
-				'in-reply-to': params.messageId,
-				'references': params.messageId
-			};
-		}
-
-		return await resend.emails.send(sendForm);
-	},
-
-	async toCloudflareAttachments(attachments) {
-		const arrayBufferAttachments = await this.toArrayBufferAttachments(attachments);
-
-		return arrayBufferAttachments.map(attachment => {
-			const item = {
-				content: attachment.content,
-				filename: attachment.filename,
-				type: attachment.mimeType || attachment.contentType || attachment.type || 'application/octet-stream',
-				disposition: attachment.contentId ? 'inline' : 'attachment'
-			};
-
-			if (attachment.contentId) {
-				item.contentId = attachment.contentId.replace(/^<|>$/g, '');
-			}
-
-			return item;
-		});
-	},
-
-	async toResendAttachments(attachments = []) {
-		const result = [];
-
-		for (const attachment of attachments) {
-			const content = await this.toAttachmentBase64(attachment);
-			if (!content) {
-				continue;
-			}
-
-			result.push({
-				...attachment,
-				content,
-				contentType: attachment.contentType || attachment.mimeType || attachment.type || 'application/octet-stream'
-			});
-		}
-
-		return result;
-	},
-
-	async toArrayBufferAttachments(attachments = []) {
-		const result = [];
-
-		for (const attachment of attachments) {
-			const content = await this.toAttachmentArrayBuffer(attachment);
-			if (!content) {
-				continue;
-			}
-
-			result.push({ ...attachment, content });
-		}
-
-		return result;
-	},
-
-	async toAttachmentBase64(attachment) {
-		let content = attachment.content;
-
-		if (!content) {
-			return null;
-		}
-
-		if (typeof content === 'string') {
-			if (content.startsWith('data:')) {
-				content = content.split(',')[1] || content;
-			}
-			return content.replace(/\s+/g, '');
-		}
-
-		const arrayBuffer = await this.toAttachmentArrayBuffer(attachment);
-		if (!arrayBuffer) {
-			return null;
-		}
-
-		const bytes = new Uint8Array(arrayBuffer);
-		let binary = '';
-
-		for (let i = 0; i < bytes.length; i += 0x8000) {
-			binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-		}
-
-		return btoa(binary);
-	},
-
-	async toAttachmentArrayBuffer(attachment) {
-		let content = attachment.content;
-
-		if (!content) {
-			return null;
-		}
-
-		if (content instanceof ArrayBuffer) {
-			return content;
-		}
-
-		if (content instanceof Uint8Array) {
-			return content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength);
-		}
-
-		if (typeof content === 'string') {
-			if (content.startsWith('data:')) {
-				content = content.split(',')[1] || content;
-			}
-			return fileUtils.base64ToUint8Array(content.replace(/\s+/g, '')).buffer;
-		}
-
-		return content;
-	},
-
 	//处理站内邮件发送
-	async HandleOnSiteEmail(c, receiveEmail, sendEmailData, attList) {
+	async HandleOnSiteEmail(c, receiveEmail, sendEmailData, attList, allInternal) {
 
 		const { noRecipient  } = await settingService.query(c);
 
@@ -677,7 +478,7 @@ const emailService = {
 		const bouncedEmail = emailDataList.find(emailRow => emailRow.status === emailConst.status.BOUNCED);
 
 
-		let status = emailConst.status.DELIVERED;
+		let status = allInternal ? emailConst.status.DELIVERED : emailConst.status.SENT;
 		let message = ''
 		//如果有拒收邮件，就把发件人的邮件改成拒收
 		if (bouncedEmail) {
@@ -875,14 +676,6 @@ const emailService = {
 	async physicsDeleteUserIds(c, userIds) {
 		await attService.removeByUserIds(c, userIds);
 		await orm(c).delete(email).where(inArray(email.userId, userIds)).run();
-	},
-
-	updateEmailStatus(c, params) {
-		const { status, resendEmailId, message } = params;
-		return orm(c).update(email).set({
-			status: status,
-			message: message
-		}).where(eq(email.resendEmailId, resendEmailId)).returning().get();
 	},
 
 	async selectUserEmailCountList(c, userIds, type, del = isDel.NORMAL) {

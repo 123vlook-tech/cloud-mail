@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@heroui/react';
+import SmtpSettings, { getProfiles, profileName, SmtpFields, type Profile } from '@/components/SmtpSettings';
 import WorkspaceLayout from '@/components/WorkspaceLayout';
 import http from '@/lib/http';
 
@@ -23,6 +25,25 @@ export default function MarketingPage() {
   const [sample, setSample] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('尚未发送');
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [profile, setProfile] = useState('');
+  const [search, setSearch] = useSearchParams();
+  const managing = search.get('smtp') === '1';
+  function setManaging(open: boolean) {
+    const params = new URLSearchParams(search);
+    if (open) params.set('smtp', '1');
+    else params.delete('smtp');
+    setSearch(params, { replace: true });
+  }
+  const [loading, setLoading] = useState(true);
+  const saved = profiles.find(p => p.domain === profile);
+  function refresh(list: Profile[], selected?: string) {
+    setProfiles(list);
+    setProfile(key => selected || (list.some(p => p.domain === key) ? key : list.find(p => p.domain === '*')?.domain || ''));
+  }
+  useEffect(() => {
+    getProfiles().then(refresh).catch(() => {}).finally(() => setLoading(false));
+  }, []);
   const addresses = split(people);
   const unique = [...new Set(addresses)];
   const blocked = new Set(split(excluded));
@@ -32,13 +53,13 @@ export default function MarketingPage() {
   useEffect(() => () => active.current?.abort(), []);
 
   async function run(test: boolean) {
-    if (active.current || !form.current?.reportValidity()) return;
+    if (loading || active.current || !form.current?.reportValidity()) return;
     const values = Object.fromEntries(new FormData(form.current));
     const list = test ? [sample.trim().toLowerCase()] : pending;
     if (!list.length || !list.every(valid)) return setStatus(test ? '请填写有效的测试邮箱' : '没有待发地址');
     if (!test && !confirmed) return setStatus('请核对订阅授权和排除名单');
     const target = test ? list[0] : list.length + ' 位订阅者';
-    if (!window.confirm('从 ' + values.sender + ' 发送「' + values.subject + '」给 ' + target + '？')) return;
+    if (!window.confirm('通过 ' + (saved?.host || values.host) + ' 从 ' + values.sender + ' 发送「' + values.subject + '」给 ' + target + '？')) return;
 
     const controller = new AbortController();
     active.current = controller;
@@ -48,8 +69,8 @@ export default function MarketingPage() {
       for (const to of list) {
         if (controller.signal.aborted) break;
         setStatus('正在提交 ' + (done + 1) + ' / ' + list.length);
-        const response = await http.post('/marketing/send', { ...values, port: Number(values.port), to });
-        if (!response?.accepted) throw new Error('未确认 SMTP 接受，请查看 Postal 日志');
+        const response = await http.post('/marketing/send', { ...values, ...(saved ? {} : { port: Number(values.port) }), to });
+        if (!response?.accepted) throw new Error('未确认 SMTP 接受，请查看 SMTP 服务商日志');
         done++;
         if (!test) submitted.current.add(to);
         setStatus('SMTP 已接受 ' + done + ' / ' + list.length);
@@ -67,7 +88,7 @@ export default function MarketingPage() {
       }
       if (controller.signal.aborted) setStatus('已停止，已提交 ' + done + ' / ' + list.length);
     } catch (error: any) {
-      const reason = error?.isAxiosError ? '请先检查 Postal 日志再重试' : error.message;
+      const reason = error?.isAxiosError ? '请先检查 SMTP 服务商日志再重试' : error.message;
       setStatus('已提交 ' + done + ' 封，在 ' + list[done] + ' 暂停。' + reason);
     } finally {
       active.current = null;
@@ -78,25 +99,27 @@ export default function MarketingPage() {
   return (
     <WorkspaceLayout title={t('marketing')}>
       <div className="mx-auto max-w-5xl space-y-4 text-sm">
-        <p className="text-muted">通过 Postal 或其他 SMTP 服务逐封投递，收件人互不可见。请保持页面打开，离开将停止后续投递，刷新会清空已提交记录。</p>
+        <p className="text-muted">通过选定的 SMTP 服务逐封投递，收件人互不可见。请保持页面打开，离开将停止后续投递，刷新会清空已提交记录。</p>
         <form ref={form} autoComplete="off" onSubmit={event => event.preventDefault()}>
-          <fieldset disabled={busy} className="grid min-w-0 gap-4 xl:grid-cols-[2fr_3fr] [&_label]:block">
+          <fieldset disabled={busy || loading} className="grid min-w-0 gap-4 xl:grid-cols-[2fr_3fr] [&_label]:block">
             <section className={panel}>
-              <h2 className={heading}>01　连接 SMTP</h2>
-              <label>服务器地址<input className={field} name="host" required placeholder="填写直连 SMTP 主机名" /></label>
-              <label>端口与加密方式
-                <select className={field} name="port">
-                  <option value="587">587 · STARTTLS</option>
-                  <option value="465">465 · TLS</option>
-                  <option value="2525">2525 · STARTTLS</option>
+              <div className="flex items-center justify-between">
+                <h2 className={heading}>01　发件服务器</h2>
+                <Button type="button" variant="outline" size="sm" isDisabled={busy || loading} onPress={() => setManaging(true)}>管理 SMTP</Button>
+              </div>
+              <label>选择 SMTP
+                <select className={field} name="profile" value={profile} onChange={e => setProfile(e.target.value)}>
+                  {profiles.map(p => <option key={p.domain} value={p.domain}>{profileName(p)}</option>)}
+                  <option value="">临时填写（不保存）</option>
                 </select>
               </label>
-              <label>SMTP 用户名<input className={field} name="user" required placeholder="查看 Postal → 密钥" /></label>
-              <label>SMTP 密码 / 密钥<input className={field} name="password" type="password" autoComplete="new-password" required placeholder="仅用于本次连接" /></label>
+              {saved ? <p className="break-all rounded-xl bg-surface-secondary p-3">
+                {saved.host}:{saved.port} · {saved.mode.toUpperCase()} · 已保存凭据
+              </p> : <SmtpFields />}
               <hr className="border-separator" />
               <h2 className={heading}>02　发件人</h2>
               <label>发件名称<input className={field} name="name" maxLength={100} placeholder="品牌或公司名称" /></label>
-              <label>发件邮箱<input className={field} name="sender" type="email" required placeholder="使用已验证的域名" /></label>
+              <label>发件邮箱<input className={field} key={saved?.sender || "sender"} name="sender" defaultValue={saved?.sender} readOnly={!!saved?.sender} type="email" required placeholder="使用已验证的域名" /></label>
               <label>退订接收邮箱<input className={field} name="unsubscribe" type="email" required placeholder="填写有人处理的邮箱" /></label>
               <label>邮件页脚<input className={field} name="address" required maxLength={500} placeholder="公司名称和联系地址" /></label>
             </section>
@@ -132,6 +155,7 @@ export default function MarketingPage() {
           </>}
         </div>
       </div>
+      {managing && !loading && <SmtpSettings close={() => setManaging(false)} onChange={refresh} />}
     </WorkspaceLayout>
   );
 }

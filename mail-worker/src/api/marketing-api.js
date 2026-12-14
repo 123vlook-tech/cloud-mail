@@ -1,6 +1,7 @@
 import app from '../hono/hono';
 import result from '../model/result';
-import { sendMarketing } from '../service/marketing-smtp';
+import { loadProfile } from '../service/smtp-settings';
+import { sendMarketing } from '../service/smtp';
 import { bodyLimit } from 'hono/body-limit';
 
 app.post('/marketing/send', bodyLimit({
@@ -12,6 +13,11 @@ app.post('/marketing/send', bodyLimit({
 	}
 	const mail = await c.req.json().catch(() => null);
 	if (!mail) return c.json(result.fail('无效的请求', 400));
-	await sendMarketing(mail);
+	if (mail.profile) {
+		const profile = await loadProfile(c.env, mail.profile);
+		await sendMarketing({ ...mail, ...profile, sender: profile.sender || mail.sender });
+	} else {
+		await sendMarketing(mail);
+	}
 	return c.json(result.ok({ accepted: true }));
 });
