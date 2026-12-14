@@ -14,6 +14,7 @@ import ManagementPage from '@/pages/ManagementPage';
 import AnalysisPage from '@/pages/AnalysisPage';
 import NotFoundPage from '@/pages/NotFoundPage';
 import SystemSettingsPage from '@/pages/SystemSettingsPage';
+import MarketingPage from '@/pages/MarketingPage';
 
 function useBootstrap() {
   const [loading, setLoading] = useState(true);
@@ -121,6 +122,7 @@ export default function App() {
       { path: '/role', element: <ManagementPage resource="roles" />, perm: 'role:query' },
       { path: '/invite-code', element: <ManagementPage resource="regKeys" />, perm: 'reg-key:query' },
       { path: '/system-setting', element: <SystemSettingsPage />, perm: 'setting:query' },
+      { path: '/marketing', element: <MarketingPage />, perm: '*' },
       { path: '/analysis', element: <AnalysisPage />, perm: 'analysis:query' },
     ],
     [],

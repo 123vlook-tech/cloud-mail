@@ -7,6 +7,7 @@ import {
   KeyRound,
   LogOut,
   Menu,
+  Megaphone,
   Moon,
   MoreHorizontal,
   PenLine,
@@ -48,6 +49,7 @@ const primaryItems = [
 ];
 
 const adminItems = [
+  { path: '/marketing', key: 'marketing', icon: Megaphone, perm: '*' },
   { path: '/analysis', key: 'analytics', icon: BarChart3, perm: 'analysis:query' },
   { path: '/all-users', key: 'allUsers', icon: Users, perm: 'user:query' },
   { path: '/all-mail', key: 'allMail', icon: Archive, perm: 'all-email:query' },

@@ -5,11 +5,47 @@ on:
     branches: [ main ]
     paths:
       - "mail-worker/**"
-      - "mail-vue/**"
+      - "mail-web/**"
   workflow_dispatch:
+    inputs:
+      initial_setup:
+        description: "首次安装或迁移数据库时才勾选 / Provision resources and initialize D1"
+        type: boolean
+        default: false
+
+concurrency:
+  group: cloud-mail-production
+  cancel-in-progress: false
 
 jobs:
+  update-existing:
+    if: ${{ !inputs.initial_setup }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4.1.0
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pnpm --prefix mail-web install --frozen-lockfile
+      - run: pnpm --prefix mail-worker install --frozen-lockfile
+      - run: pnpm --prefix mail-web run build
+      - name: Update the existing Cloud Mail Worker
+        working-directory: mail-worker
+        env:
+          CLOUDFLARE_WORKER_NAME: ${{ secrets.NAME || vars.NAME || 'cloud-mail' }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || vars.CLOUDFLARE_API_TOKEN }}
+        run: node update-existing.mjs
+
   Deploy-cloud-mail:
+    if: ${{ inputs.initial_setup }}
     name: 🏗️ Build and Deploy
     runs-on: ubuntu-latest
 

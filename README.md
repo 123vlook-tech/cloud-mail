@@ -344,6 +344,20 @@ Cloud Mail 的 Worker 暴露了 `email` 处理函数。要接收邮件，需要�
 
 完成后即可使用 `wrangler.toml` 里 `[vars].admin` 对应的邮箱登录后台，再在“设置 / 系统设置”里继续配置发信、附件、推送、验证码识别等功能。
 
+### 7. 通过 GitHub Actions 更新已有 Worker
+
+推送到 main 的前后端变更或手动运行 Deploy 工作流时，默认只更新现有 Worker 版本。使用仓库 Secrets 中的 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID` 和 `NAME`（默认为 `cloud-mail`）。请核对名称对应生产环境。更新操作检查已有绑定、继承线上配置并发布前端静态文件和 Worker，不执行数据库初始化。只有首次安装或确实需要迁移数据库时，才手动勾选 `initial_setup` 并按原部署要求配置全部变量。
+
+### 8. 管理员 SMTP 群发
+
+使用配置中 `admin` 对应的账号登录，打开「管理 → 邮件群发」或访问 `/marketing`。页面和接口随同一个 Worker 发布，无需额外服务器、Resend 或新的数据库表。升级已有站点时，沿用现有生产环境的 D1、KV、域名及密钥，不要将开发配置部署到线上。
+
+1. 在 Postal 创建 SMTP 凭据，填写支持公开可信 TLS 证书的直连 SMTP 主机名。Workers 不支持出站端口 25，也无法连接 Cloudflare 代理后的 SMTP 主机。页面支持 465 隐式 TLS 和 587、2525 STARTTLS，服务端需要支持 PLAIN 或 LOGIN 认证。
+2. 填写已验证的发件地址、退订邮箱和联系地址。粘贴已同意订阅的收件人，并更新排除名单。邮件附带邮件退订地址，需人工处理退订、投诉和退信。
+3. 先向自己的邮箱发送测试，核对内容和投递结果。根据服务商限额选择间隔，再确认群发。页面逐个提交，SMTP 接受不代表最终送达，投递状态以 Postal 日志为准。
+
+发送时保持页面打开。切换页面或点击停止会停止后续提交，已经发出的请求可能仍会完成。刷新后清空已提交记录，请先核对日志再重试。SMTP 密码由页面通过 HTTPS 交给 Worker 建立加密连接，不写入 D1 或 KV。
+
 ## 赞助
 
 <a href="https://doc.skymail.ink/support.html" >
