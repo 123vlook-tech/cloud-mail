@@ -3,6 +3,7 @@ import '../security/security'
 
 import '../api/email-api';
 import '../api/marketing-api';
+import '../api/marketing-queue-api';
 import '../api/user-api';
 import '../api/login-api';
 import '../api/setting-api';

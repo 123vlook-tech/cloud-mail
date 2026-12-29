@@ -51,10 +51,10 @@ it('automatically selects the exact sender domain and confirms the effective add
 	const profile = { domain: 'news.example', host: 'smtp.example', port: 465, mode: 'tls', user: 'u', password: 'p' };
 	await saveProfile(env, profile);
 	await saveProfile(env, { ...profile, domain: 'other.example', host: 'other.example', sender: 'fixed@other.example' });
-	async function submit(sender, expectedSender) {
+	async function submit(sender, expectedSender, recipient=env.admin) {
 		const request = new Request('https://example.com/api/marketing/send', {
 			method: 'POST', headers: { authorization, 'Content-Type': 'application/json' },
-			body: JSON.stringify({ sender, expectedSender, to: 'reader@example.com' })
+			body: JSON.stringify({ sender, expectedSender, to: recipient })
 		});
 		return (await worker.fetch(request, env)).json();
 	}
@@ -64,5 +64,6 @@ it('automatically selects the exact sender domain and confirms the effective add
 	expect(sendMarketing).toHaveBeenLastCalledWith(expect.objectContaining({ host: 'other.example', sender: 'fixed@other.example' }));
 	expect((await submit('team@other.example', 'old@other.example')).code).toBe(409);
 	expect((await submit('team@unconfigured.example')).message).toContain('未配置');
+	expect((await submit('team@other.example','fixed@other.example','reader@example.com')).code).toBe(403);
 	expect(sendMarketing).toHaveBeenCalledTimes(2);
 });

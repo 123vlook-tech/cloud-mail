@@ -1,5 +1,5 @@
-import BizError from '../error/biz-error';
-import verify from '../utils/verify-utils';
+import BizError from '../error/biz-error.js';
+import verify from '../utils/verify-utils.js';
 
 const crlf = '\r\n';
 const encoder = new TextEncoder();
@@ -74,10 +74,11 @@ function multipart(type, parts) {
 	};
 }
 
-export function makeMessage({ sender, name, recipients, subject, text = '', html, attachments = [], replyTo, inReplyTo }) {
+export function makeMessage({ sender, name, recipients, subject, text = '', html, attachments = [], replyTo, inReplyTo, messageId, unsubscribeUrl }) {
 	if (!Array.isArray(recipients) || !recipients.length) throw new BizError('请填写收件人', 400);
 	[sender, ...recipients].forEach(checkAddress);
-	const id = '<' + crypto.randomUUID() + '@' + sender.split('@')[1] + '>';
+	if(messageId && (!/^[a-f0-9-]{36}@[a-zA-Z0-9.-]+$/.test(messageId)||messageId.split('@')[1]!==sender.split('@')[1]))throw new BizError('邮件标识无效',400);
+	const id = '<' + (messageId || crypto.randomUUID() + '@' + sender.split('@')[1]) + '>';
 	const headers = [
 		'From: ' + (name ? header(name) + ' <' + sender + '>' : sender),
 		'To: ' + recipients.join(',' + crlf + ' '),
@@ -86,6 +87,11 @@ export function makeMessage({ sender, name, recipients, subject, text = '', html
 		'Message-ID: ' + id,
 		'MIME-Version: 1.0'
 	];
+	if (unsubscribeUrl) {
+		const url=new URL(unsubscribeUrl);
+		if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||!/^\/api\/marketing-unsubscribe\/[0-9a-f-]{72}$/.test(url.pathname))throw new BizError('退订链接无效',400);
+		headers.push('List-Unsubscribe: <'+url.href+'>','List-Unsubscribe-Post: List-Unsubscribe=One-Click');
+	}
 	if (replyTo) {
 		checkAddress(replyTo);
 		headers.push('Reply-To: ' + replyTo);

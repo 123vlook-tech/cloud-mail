@@ -16,8 +16,15 @@ const heading = 'text-base font-semibold';
 export default function MarketingPage() {
   const { t } = useTranslation();
   const form = useRef<HTMLFormElement>(null);
-  const active = useRef<AbortController | null>(null);
-  const submitted = useRef(new Set<string>());
+  const [queue, setQueue] = useState<any>(null);
+  const [selectedSenders, setSelectedSenders] = useState<string[]>([]);
+  const [usage, setUsage] = useState('');
+  const [verified, setVerified] = useState(false);
+  const [previousCompleted, setPreviousCompleted] = useState('');
+  const [noPrevious, setNoPrevious] = useState(false);
+  const [globalSuppress, setGlobalSuppress] = useState('');
+  const [globalReason,setGlobalReason] = useState('unsubscribe');
+  const refreshQueue = () => http.get('/marketing/queue',{noMsg:true}).then(setQueue).catch(()=>{});
   const [people, setPeople] = useState('');
   const [excluded, setExcluded] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -36,6 +43,7 @@ export default function MarketingPage() {
   useEffect(() => {
     http.get('/marketing/senders').then((list: typeof senders) => {
       setSenders(list);
+      setSelectedSenders(list.filter(item=>item.sender&&item.sender.split('@')[1]?.toLowerCase()===item.domain).map(item=>item.sender));
       const current = list.find(item => item.domain === account.split('@')[1]?.toLowerCase());
       const fixed = list.length === 1 ? list[0].sender : '';
       const initial = current ? account : fixed && fixed.split('@')[1]?.toLowerCase() === list[0].domain ? fixed : '';
@@ -48,59 +56,60 @@ export default function MarketingPage() {
   const unique = useMemo(() => [...new Set(addresses)], [addresses]);
   const blocked = useMemo(() => new Set(split(excluded)), [excluded]);
   const usable = useMemo(() => unique.filter(valid), [unique]);
-  const pending = usable.filter(x => !blocked.has(x) && !submitted.current.has(x));
+  const pending = usable.filter(x => !blocked.has(x));
 
-  useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => { refreshQueue(); const timer=window.setInterval(refreshQueue,15000); return ()=>window.clearInterval(timer); }, []);
 
   async function run(test: boolean) {
-    if (disabled || active.current || !form.current?.reportValidity()) return;
-    if (!route) return setStatus('该发件域名未配置，请先在左侧「SMTP 服务器」中添加。');
-    const values = Object.fromEntries(new FormData(form.current));
-    const list = test ? [sample.trim().toLowerCase()] : pending;
-    if (!list.length || !list.every(valid)) return setStatus(test ? '请填写有效的测试邮箱' : '没有待发地址');
-    if (!test && !confirmed) return setStatus('请核对订阅授权和排除名单');
-    const target = test ? list[0] : list.length + ' 位订阅者';
-    if (!window.confirm('从 ' + actualSender + ' 发送「' + values.subject + '」给 ' + target + '？')) return;
-
-    const controller = new AbortController();
-    active.current = controller;
-    setBusy(true);
-    let done = 0;
-    try {
-      for (const to of list) {
-        if (controller.signal.aborted) break;
-        setStatus('正在提交 ' + (done + 1) + ' / ' + list.length);
-        const response = await http.post('/marketing/send', { ...values, expectedSender: actualSender, to });
-        if (!response?.accepted) throw new Error('未确认 SMTP 接受，请查看 SMTP 服务商日志');
-        done++;
-        if (!test) submitted.current.add(to);
-        setStatus('SMTP 已接受 ' + done + ' / ' + list.length);
-        if (!controller.signal.aborted && done < list.length) {
-          await new Promise<void>(resolve => {
-            const finish = () => {
-              clearTimeout(timer);
-              controller.signal.removeEventListener('abort', finish);
-              resolve();
-            };
-            const timer = window.setTimeout(finish, Number(values.delay) * 1000);
-            controller.signal.addEventListener('abort', finish);
-          });
-        }
-      }
-      if (controller.signal.aborted) setStatus('已停止，已提交 ' + done + ' / ' + list.length);
-    } catch (error: any) {
-      const reason = error?.isAxiosError ? '请先检查 SMTP 服务商日志再重试' : error.message;
-      setStatus('已提交 ' + done + ' 封，在 ' + list[done] + ' 暂停。' + reason);
-    } finally {
-      active.current = null;
-      setBusy(false);
+    if (disabled || !form.current?.reportValidity()) return;
+    const values=Object.fromEntries(new FormData(form.current));
+    if(test){
+      if(!route || !valid(sample.trim().toLowerCase()))return setStatus('请填写管理员自有测试邮箱并选择发件人');
+      if(queue?.feedbackConfigured&&(!usage.trim()||!Number.isInteger(Number(usage))||!window.confirm('只向管理员自己的邮箱发送一封真实测试信，验证签名反馈及退订。确认？')))return setStatus('请先填写并核对真实邮局近1小时发送量');
+      setBusy(true);
+      try{const response=queue?.feedbackConfigured?await http.post('/marketing/queue/test',{...values,sender:actualSender,providerUsed:Number(usage),confirm:true}):await http.post('/marketing/send',{...values,expectedSender:actualSender,to:sample.trim().toLowerCase()});
+        await refreshQueue();
+        setStatus(response?.accepted?'测试邮件已提交 SMTP':'测试邮件未确认');}
+      catch(error:any){setStatus(error.message||'测试异常，请核查邮局记录');}
+      finally{setBusy(false);}
+      return;
     }
+    if(!pending.length||!selectedSenders.length||!confirmed)return setStatus('请核对授权名单、排除名单及已配置的发件邮箱');
+    if(!window.confirm('只保存 '+pending.length+' 位已授权联系人为草稿，不会发出邮件。继续？'))return;
+    setBusy(true);
+    try{
+      const res=await http.post('/marketing/queue',{...values,consent:true,recipients:usable,excluded:split(excluded),senders:selectedSenders});
+      setStatus('已保存持久化草稿：'+res.count+' 人。尚未发送。');await refreshQueue();
+    }catch(error:any){setStatus(error.message||'入队失败，请核查任务列表，勿重复提交');}
+    finally{setBusy(false);}
+  }
+  async function beginRound(id:string) {
+    if(!queue?.liveConfigured||!window.confirm('开始最多20封的小批次；发送前检查邮局额度与反馈，任何异常暂停。确认？'))return;
+    try{await http.post('/marketing/queue/start',{id,limit:20,confirm:true});await refreshQueue();}
+    catch(e:any){setStatus(e.message||'启动失败');}
+  }
+  async function updateCheckpoint(){
+    if(!verified||!usage.trim()||!Number.isInteger(Number(usage)))return;
+    if(!queue?.control?.last_stop&&!previousCompleted&&!noPrevious)return setStatus('请核实上一轮营销任务完成时间');
+    const previousTaskAt=previousCompleted?new Date(previousCompleted).getTime():0;
+    try{await http.post('/marketing/queue/checkpoint',{providerUsed:Number(usage),feedbackVerified:true,previousTaskAt});setVerified(false);await refreshQueue();}
+    catch(e:any){setStatus(e.message||'核查状态保存失败');}
+  }
+  async function saveGlobalSuppression(){
+    const emails=[...new Set(split(globalSuppress))].filter(valid);
+    if(!emails.length||!window.confirm('将 '+emails.length+' 个地址加入所有营销任务的统一禁发名单？'))return;
+    try{for(let i=0;i<emails.length;i+=100)await http.post('/marketing/queue/suppress',{reason:globalReason,emails:emails.slice(i,i+100)});setGlobalSuppress('');await refreshQueue();}
+    catch(e:any){setStatus(e.message||'名单部分保存，请核查后继续');}
+  }
+  async function stopRound(){
+    try{await http.post('/marketing/queue/pause',{});await refreshQueue();}
+    catch(e:any){setStatus(e.message||'暂停失败');}
   }
 
   return (
     <WorkspaceLayout title={t('marketing')}>
       <div className="mx-auto max-w-5xl space-y-4 text-sm">
-        <p className="text-muted">邮件逐封发送，收件人互不可见。请保持页面打开，离开将停止后续投递，刷新会清空已提交记录。</p>
+        <p className="text-muted">新任务默认保存为草稿，不立即发信。后台队列会记住提交状态；退订、退信、投诉和不确定的投递结果均会被拦截或暂停。</p>
         <form ref={form} autoComplete="off" onSubmit={event => event.preventDefault()}>
           <fieldset disabled={disabled} className="grid min-w-0 gap-4 lg:grid-cols-2 [&_label]:block">
             <section className={panel}>
@@ -113,6 +122,7 @@ export default function MarketingPage() {
               )}
               {actualSender !== sender && <p className="break-all text-muted">实际发件邮箱为 {actualSender}</p>}
               <label>邮件页脚（选填）<input className={field} name="address" maxLength={500} placeholder="公司名称和联系地址" /></label>
+              <div className="space-y-2"><p className="font-medium">队列发件域名</p>{senders.filter(x=>x.sender&&x.sender.split('@')[1]?.toLowerCase()===x.domain).map(x=><label className="break-all" key={x.domain}><input type="checkbox" checked={selectedSenders.includes(x.sender)} onChange={e=>setSelectedSenders(prev=>e.target.checked?[...prev,x.sender]:prev.filter(y=>y!==x.sender))}/> {x.sender}</label>)}</div>
               <hr className="border-separator" />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className={heading}>02　订阅名单</h2>
@@ -129,24 +139,33 @@ export default function MarketingPage() {
                 <textarea className={field} rows={3} value={excluded} placeholder="每次发送前粘贴最新排除名单"
                   onChange={event => { setExcluded(event.target.value); setConfirmed(false); }} />
               </details>
-              <p className="text-muted" aria-live="polite">待发 {pending.length} 人 · 重复 {addresses.length - unique.length} · 无效 {unique.length - usable.length} · 排除或已提交 {usable.length - pending.length}</p>
+              <p className="text-muted" aria-live="polite">待发 {pending.length} 人 · 重复 {addresses.length - unique.length} · 无效 {unique.length - usable.length} · 排除 {usable.length - pending.length}</p>
             </section>
             <section className={panel}>
               <CampaignEditor sender={actualSender} disabled={disabled} lock={setEditing} />
-              <div className="grid grid-cols-[2fr_1fr] gap-3">
-                <label>测试邮箱<input className={field} value={sample} onChange={event => setSample(event.target.value)} placeholder="先发送给自己" /></label>
-                <label>间隔（秒）<input className={field} name="delay" type="number" min={1} max={3600} defaultValue={3} required /></label>
+              <div className="grid grid-cols-1 gap-3">
+                <label>测试邮箱<input className={field} value={sample} onChange={event => setSample(event.target.value)} placeholder="管理员自己的邮箱" /></label>
+
               </div>
               <label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> 名单已获同意，并已排除退订和投诉地址</label>
             </section>
           </fieldset>
         </form>
+        <section className={panel}>
+          <h2 className={heading}>03　持久化任务与发送保护</h2>
+          <p className="text-muted">每域名滚动24小时 QQ ≤ 1000，其他合计 ≤ 500；所有域名滚动1小时 ≤ 2500；两轮任务间隔 ≥ 24小时。另预留业务邮件额度。</p>
+          <p className={queue?.liveConfigured?'text-success':'text-danger'}>{queue?.liveConfigured?'已配置生产发送保护':'正式发送未启用，草稿与本地测试模式'}</p>
+          {queue?.feedbackConfigured&&<div className="space-y-2"><label className="block">邮局近1小时实际已发送量<input className={field} type="number" min={0} max={3000} value={usage} onChange={e=>setUsage(e.target.value)}/></label><label className="block"><input type="checkbox" checked={verified} onChange={e=>setVerified(e.target.checked)}/> 已核对真实邮局额度、反馈通道和统一退订名单</label>{!queue?.control?.last_stop&&<><label className="block">上一轮营销任务实际完成时间（本地时区）<input className={field} type="datetime-local" value={previousCompleted} onChange={e=>setPreviousCompleted(e.target.value)}/></label><label className="block"><input type="checkbox" checked={noPrevious} onChange={e=>setNoPrevious(e.target.checked)}/> 确认没有历史营销任务</label></>}<Button onPress={updateCheckpoint} isDisabled={!verified||!queue?.liveConfigured}>保存10分钟有效核查</Button></div>}
+          {queue?.control?.reason&&<p className="text-muted">{queue.control.reason}</p>}
+          <div className="rounded-xl border border-separator p-3 space-y-2"><p className="font-medium">滚动额度与禁发名单</p><p className="text-muted">近1小时四域名 {queue?.lastHour??0}/2500 · 统一禁发 {queue?.suppressedCount??0}</p>{queue?.usage?.map((u:any)=><p key={u.domain+u.category} className="break-all">{u.domain}　{u.category==='qq'?'QQ':'其他'} {u.attempts}/{u.category==='qq'?1000:500}</p>)}<details><summary className="cursor-pointer text-accent">导入全局退订、投诉和退信记录</summary><label className="block">原因<select className={field} value={globalReason} onChange={e=>setGlobalReason(e.target.value)}><option value="unsubscribe">退订</option><option value="complaint">投诉</option><option value="bounce">退信</option><option value="prior-contact">不再联系</option></select></label><textarea className={field} rows={3} value={globalSuppress} onChange={e=>setGlobalSuppress(e.target.value)} placeholder="已核实的禁发邮箱"/><Button variant="secondary" onPress={saveGlobalSuppression}>合并进统一禁发名单</Button></details></div>
+          <div className="space-y-3">{queue?.campaigns?.map((job:any)=><div className="rounded-xl border border-separator p-3" key={job.id}><div className="font-semibold">{job.subject}</div><p className="text-muted">状态 {job.state} · 待发 {job.pending} · 已提交 {job.accepted} · 已送达 {job.delivered} · 退信 {job.failed} · 未核实 {job.unresolved} · 排除 {job.suppressed}</p>{job.last_reason&&<p className="text-danger">{job.last_reason}</p>}{queue.liveConfigured&&['draft','ready','paused'].includes(job.state)&&<Button size="sm" isDisabled={job.unresolved>0} onPress={()=>beginRound(job.id)}>启动20封试投轮次</Button>}{job.state==='running'&&<Button size="sm" variant="danger" onPress={stopRound}>暂停</Button>}</div>)}</div>
+          <Button variant="secondary" onPress={refreshQueue}>刷新任务</Button>
+          <Button variant="secondary" onPress={async()=>{try{const data=await http.get('/marketing/queue/callback');await navigator.clipboard.writeText(data.url);setStatus('已复制专用回调地址，仅在邮局管理后台使用');}catch{setStatus('无法复制回调地址');}}}>复制专用反馈回调地址</Button>
+        </section>
         <div className="sticky bottom-0 flex flex-wrap items-center gap-3 rounded-2xl border border-separator bg-surface p-4">
           <output className="min-w-40 flex-1 break-all">{status}</output>
-          {busy ? <Button variant="danger" onPress={() => active.current?.abort()}>停止后续发送</Button> : <>
-            <Button isDisabled={disabled} variant="secondary" onPress={() => run(true)}>发送测试</Button>
-            <Button isDisabled={disabled} onPress={() => run(false)}>确认群发</Button>
-          </>}
+          <Button isDisabled={disabled} variant="secondary" onPress={() => run(true)}>发送自有测试</Button>
+          <Button isDisabled={disabled} onPress={() => run(false)}>保存待审核任务</Button>
         </div>
       </div>
     </WorkspaceLayout>

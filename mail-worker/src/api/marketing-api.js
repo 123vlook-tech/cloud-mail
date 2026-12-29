@@ -56,6 +56,9 @@ app.post('/marketing/send', contentLimit, async c => {
 	if (mail.expectedSender !== undefined && mail.expectedSender !== sender) {
 		return c.json(result.fail('发件邮箱配置已变更，请刷新后重新确认', 409));
 	}
+	if(typeof mail.to !== 'string' || mail.to.toLowerCase() !== c.env.admin.toLowerCase()) {
+		return c.json(result.fail('正式营销邮件请使用持久化队列；测试邮件仅允许管理员自己的邮箱',403));
+	}
 	await sendMarketing({ ...mail, ...profile, sender });
 	return c.json(result.ok({ accepted: true }));
 });

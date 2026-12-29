@@ -1,0 +1,20 @@
+import { env } from 'cloudflare:test';
+import { it, expect, vi } from 'vitest';
+import { ensureQueue, status } from '../src/service/marketing-queue';
+import { ownerTest } from '../src/service/marketing-dispatch';
+import { saveProfile } from '../src/service/smtp-settings';
+import { sendSmtp } from '../src/service/smtp';
+vi.mock('../src/service/smtp',async original=>({...await original(),sendSmtp:vi.fn(async()=>'<mock@example.com>')}));
+it('self-test requires fixed configured domain and sends only to env.admin with one-click envelope headers',async()=>{
+  await ensureQueue(env.db);
+  const profile={domain:'example.com',host:'smtp.example.com',port:2525,mode:'starttls',sender:'news@example.com',user:'test',password:'mock'};
+  await saveProfile(env,profile);
+  const config={...env,marketing_public_origin:'https://mail.example.com',marketing_postal_jwk:JSON.stringify({kty:'RSA',n:'synthetic-key',e:'AQAB',kid:'mock'})};
+  const result=await ownerTest(config,{sender:profile.sender,recipients:['unapproved@example.com'],subject:'Synthetic',body:'<p>Only test</p>',format:'html',confirm:true,providerUsed:25});
+  expect(result.accepted).toBe(true);
+  expect(sendSmtp).toHaveBeenCalledTimes(1);
+  expect(sendSmtp).toHaveBeenCalledWith(expect.objectContaining({host:profile.host}),expect.objectContaining({recipients:[env.admin],sender:profile.sender,unsubscribeUrl:expect.stringMatching(/^https:\/\/mail\.example\.com\/api\/marketing-unsubscribe\//),messageId:expect.stringMatching(/@example\.com$/)}));
+  expect((await status(env.db)).campaigns[0].accepted).toBe(1);
+  await expect(ownerTest(config,{sender:profile.sender,subject:'Synthetic',body:'text',confirm:true,providerUsed:26})).rejects.toThrow('已提交');
+  expect(sendSmtp).toHaveBeenCalledTimes(1);
+});

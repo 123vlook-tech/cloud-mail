@@ -91,6 +91,8 @@ const premKey = {
 app.use('*', async (c, next) => {
 
 	const path = c.req.path;
+	// Exact public endpoints only; no auth-prefix wildcard. The unsubscribe token and pinned Postal signature are validated by their handlers.
+	if (/^\/marketing-unsubscribe\/[0-9a-f-]{72}$/i.test(path) || /^\/marketing-postal-feedback\/[0-9a-f]{64}$/.test(path)) return next();
 
 	const index = exclude.findIndex(item => {
 		return path.startsWith(item);

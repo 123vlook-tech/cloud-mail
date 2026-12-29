@@ -11,6 +11,7 @@ import roleService from '../service/role-service';
 import userService from '../service/user-service';
 import telegramService from '../service/telegram-service';
 import aiService from '../service/ai-service';
+import { replyUnsubscribe } from '../service/marketing-queue';
 
 export async function email(message, env, ctx) {
 
@@ -48,6 +49,8 @@ export async function email(message, env, ctx) {
 		}
 
 		const email = await PostalMime.parse(content);
+		// An exact reply to our own campaign Message-ID can opt out only that mailbox.
+		try { await replyUnsubscribe(env.db,message.from,message.to,email); } catch { console.warn('Marketing unsubscribe requires manual review'); }
 
 
 		const blockFlag = checkBlock(blackSubject, blackContent, blackFrom, email);

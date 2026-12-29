@@ -6,6 +6,7 @@ import emailService from './service/email-service';
 import kvObjService from './service/kv-obj-service';
 import oauthService from "./service/oauth-service";
 import analysisService from './service/analysis-service';
+import { dispatchQueue } from './service/marketing-dispatch';
 export default {
 	 async fetch(req, env, ctx) {
 
@@ -25,6 +26,7 @@ export default {
 	},
 	email: email,
 	async scheduled(c, env, ctx) {
+		if(c.cron === '* * * * *') { await dispatchQueue(env); return; }
 		if (c.cron === '*/30 * * * *') {
 			await analysisService.refreshEchartsCache({ env })
 			return;
