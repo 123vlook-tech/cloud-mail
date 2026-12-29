@@ -38,19 +38,16 @@ export default function MarketingPage() {
   const [status, setStatus] = useState('尚未发送');
   const account = useAppStore(state => state.currentAccount?.email || '');
   const [senders, setSenders] = useState<{ domain: string; sender: string }[]>([]);
-  const [sender, setSender] = useState('');
+  const [testSender, setTestSender] = useState('');
   const [loading, setLoading] = useState(true);
-  const route = senders.find(item => item.domain === sender.split('@')[1]?.toLowerCase());
-  const actualSender = route?.sender || sender;
+  const fixedSenders=senders.filter(item=>item.sender&&item.sender.split('@')[1]?.toLowerCase()===item.domain);
+  const actualSender=selectedSenders.includes(testSender)?testSender:(selectedSenders[0]??'');
+  const route=fixedSenders.find(item=>item.sender===actualSender);
 
   useEffect(() => {
     http.get('/marketing/senders').then((list: typeof senders) => {
       setSenders(list);
       setSelectedSenders(list.filter(item=>item.sender&&item.sender.split('@')[1]?.toLowerCase()===item.domain).map(item=>item.sender));
-      const current = list.find(item => item.domain === account.split('@')[1]?.toLowerCase());
-      const fixed = list.length === 1 ? list[0].sender : '';
-      const initial = current ? account : fixed && fixed.split('@')[1]?.toLowerCase() === list[0].domain ? fixed : '';
-      setSender(previous => previous || initial);
     }).catch(() => {}).finally(() => setLoading(false));
   }, [account]);
 
@@ -135,16 +132,11 @@ export default function MarketingPage() {
         <form ref={form} autoComplete="off" onSubmit={event => event.preventDefault()}>
           <fieldset disabled={disabled} className="grid min-w-0 gap-4 lg:grid-cols-2 [&_label]:block">
             <section className={panel}>
-              <h2 className={heading}>01　发件人</h2>
-              <label>发件名称（选填）<input className={field} name="name" maxLength={100} placeholder="品牌或公司名称" /></label>
-              <label>发件邮箱（必填）<input className={field} name="sender" value={sender} onChange={e => setSender(e.target.value)}
-                type="email" required placeholder="使用已配置的发件域名" /></label>
-              {!loading && (!senders.length || (valid(sender) && !route)) && (
-                <p className="text-sm text-danger">请先在左侧「SMTP 服务器」中添加{senders.length ? '该' : ''}发件域名。</p>
-              )}
-              {actualSender !== sender && <p className="break-all text-muted">实际发件邮箱为 {actualSender}</p>}
-              <label>邮件页脚（选填）<input className={field} name="address" maxLength={500} placeholder="公司名称和联系地址" /></label>
-              <div className="space-y-2"><p className="font-medium">队列发件域名</p>{senders.filter(x=>x.sender&&x.sender.split('@')[1]?.toLowerCase()===x.domain).map(x=><label className="break-all" key={x.domain}><input type="checkbox" checked={selectedSenders.includes(x.sender)} onChange={e=>setSelectedSenders(prev=>e.target.checked?[...prev,x.sender]:prev.filter(y=>y!==x.sender))}/> {x.sender}</label>)}</div>
+              <h2 className={heading}>01　发件域名</h2>
+              <input type="hidden" name="sender" value={actualSender}/><input type="hidden" name="name" value=""/><input type="hidden" name="address" value=""/>
+              <p className="text-xs text-muted">从已配置的固定发件邮箱中选择，无需手动填写。</p>
+              {!loading&&!fixedSenders.length&&<p className="text-sm text-danger">请先在「SMTP 服务器」中配置固定发件邮箱。</p>}
+              <div className="space-y-2">{fixedSenders.map(x=><label className="break-all" key={x.domain}><input type="checkbox" checked={selectedSenders.includes(x.sender)} onChange={e=>setSelectedSenders(prev=>e.target.checked?[...prev,x.sender]:prev.filter(y=>y!==x.sender))}/> {x.sender}</label>)}</div>
               <hr className="border-separator" />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className={heading}>02　订阅名单</h2>
@@ -166,6 +158,7 @@ export default function MarketingPage() {
             <section className={panel}>
               <CampaignEditor sender={actualSender} disabled={disabled} lock={setEditing} />
               <div className="grid grid-cols-1 gap-3">
+                <label>测试发件邮箱<select className={field} value={actualSender} onChange={event=>setTestSender(event.target.value)} disabled={!selectedSenders.length}><option value="" disabled>先选择发件域名</option>{selectedSenders.map(email=><option value={email} key={email}>{email}</option>)}</select></label>
                 <label>测试邮箱<input className={field} value={sample} onChange={event => setSample(event.target.value)} placeholder="管理员自己的邮箱" /></label>
 
               </div>
