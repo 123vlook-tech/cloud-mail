@@ -17,6 +17,9 @@ export default function MarketingPage() {
   const { t } = useTranslation();
   const form = useRef<HTMLFormElement>(null);
   const [queue, setQueue] = useState<any>(null);
+  const [queueStale, setQueueStale] = useState(true);
+  const [activeCampaignId, setActiveCampaignId] = useState("");
+  const [clock, setClock] = useState(Date.now());
   const [selectedSenders, setSelectedSenders] = useState<string[]>([]);
   const [usage, setUsage] = useState('');
   const [verified, setVerified] = useState(false);
@@ -24,7 +27,7 @@ export default function MarketingPage() {
   const [noPrevious, setNoPrevious] = useState(false);
   const [globalSuppress, setGlobalSuppress] = useState('');
   const [globalReason,setGlobalReason] = useState('unsubscribe');
-  const refreshQueue = () => http.get('/marketing/queue',{noMsg:true}).then(setQueue).catch(()=>{});
+  const refreshQueue = () => http.get('/marketing/queue',{noMsg:true}).then(data=>{setQueue(data);setQueueStale(false);setClock(Date.now());}).catch(()=>{setQueueStale(true);});
   const [people, setPeople] = useState('');
   const [excluded, setExcluded] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -59,6 +62,25 @@ export default function MarketingPage() {
   const pending = usable.filter(x => !blocked.has(x));
 
   useEffect(() => { refreshQueue(); const timer=window.setInterval(refreshQueue,15000); return ()=>window.clearInterval(timer); }, []);
+  useEffect(() => {const timer=window.setInterval(()=>setClock(Date.now()),1000);return ()=>window.clearInterval(timer);}, []);
+  const jobs=(queue?.campaigns??[]).filter((job:any)=>['draft','ready','paused'].includes(job.state)&&Number(job.pending)>0);
+  const activeJob=jobs.find((job:any)=>job.id===activeCampaignId)??(jobs.length===1?jobs[0]:null);
+  const control=queue?.control;
+  const nextStart=Number(control?.last_stop||0)+24*3600_000;
+  const completeAt=control?.last_stop?new Date(nextStart).toLocaleString('zh-CN',{hour12:false}):null;
+  const healthUntil=Number(control?.health_at||0)+10*60_000;
+  const running=(queue?.campaigns??[]).some((job:any)=>job.state==='running');
+  const blockedReason=queueStale||!queue?'队列状态未核实，请刷新任务'
+    :!queue.liveConfigured?'生产发送未启用；当前仅可保存草稿'
+    :!activeJob?'请选择已保存的待发任务'
+    :running?'已有发送轮次正在运行，请先暂停或等待完成'
+    :(queue.campaigns??[]).some((job:any)=>Number(job.unresolved)>0)?'存在未确认投递，须先核对邮局记录'
+    :control?.last_stop&&clock<nextStart?'发送间隔保护至 '+completeAt
+    :!control?.feedback_ok||clock>=healthUntil?'请核对并保存10分钟内有效的邮局额度和反馈'
+    :Number(control.provider_used)>=2500||Number(queue.lastHour)>=2500?'邮局或滚动额度不足，须保留业务邮件额度'
+    :null;
+  const canStart=!disabled&&!blockedReason&&!!activeJob;
+
 
   async function run(test: boolean) {
     if (disabled || !form.current?.reportValidity()) return;
@@ -84,7 +106,7 @@ export default function MarketingPage() {
     finally{setBusy(false);}
   }
   async function beginRound(id:string) {
-    if(!queue?.liveConfigured||!window.confirm('开始最多20封的小批次；发送前检查邮局额度与反馈，任何异常暂停。确认？'))return;
+    if(!queue?.liveConfigured||queueStale||!window.confirm('开始最多20封的小批次；发送前检查邮局额度与反馈，任何异常暂停。确认？'))return;
     try{await http.post('/marketing/queue/start',{id,limit:20,confirm:true});await refreshQueue();}
     catch(e:any){setStatus(e.message||'启动失败');}
   }
@@ -166,6 +188,18 @@ export default function MarketingPage() {
           <output className="min-w-40 flex-1 break-all">{status}</output>
           <Button isDisabled={disabled} variant="secondary" onPress={() => run(true)}>发送自有测试</Button>
           <Button isDisabled={disabled} onPress={() => run(false)}>保存待审核任务</Button>
+          {jobs.length>1&&<label className="min-w-0 max-w-full w-full sm:max-w-64">
+            <span className="text-xs text-muted">选择发送任务</span>
+            <select className={field} value={activeJob?.id??''} onChange={e=>setActiveCampaignId(e.target.value)} aria-label="选择发送任务">
+              <option value="" disabled>请选择发送任务</option>
+              {jobs.map((job:any)=><option key={job.id} value={job.id}>{job.subject}</option>)}
+            </select>
+          </label>}
+          <Button isDisabled={!canStart} onPress={()=>{if(canStart&&activeJob)void beginRound(activeJob.id);}} aria-describedby="send-eligibility">发送</Button>
+          <div id="send-eligibility" className="basis-full min-w-0 text-xs text-muted break-words" aria-live="polite">
+            {activeJob&&<span className="font-medium">{activeJob.subject} · 待发 {Number(activeJob.pending).toLocaleString('zh-CN')} 封。 </span>}
+            {blockedReason??'启动当前轮次（最多20封），仍受后台实时发送保护约束。'}
+          </div>
         </div>
       </div>
     </WorkspaceLayout>
