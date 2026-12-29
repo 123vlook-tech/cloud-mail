@@ -2,7 +2,7 @@
 
 This opt-in-only workflow is disabled for production dispatch by default. It introduces separate D1 tables, a durable draft/target ledger, atomic reservations, canonical mailbox deduplication, persistent global suppressions, signed Postal feedback and deterministic Message-IDs. No credentials or recipient lists belong in this repository.
 
-- Rolling 24-hour ceiling per fixed sender domain: QQ-family 1,000, all others combined 500.
+- Rolling 24-hour ceiling per fixed sender domain: QQ-family 1,000, each identified other mailbox provider 500 (aliases grouped; unknown/custom domains share a conservative 500 bucket).
 - Rolling one-hour ceiling across all four senders: 2,500, including reservations and unresolved attempts. A verified provider quota snapshot with 500 reserved for transactional mail expires after 10 minutes. The next round cannot start until 24 hours after the last completed or paused round; confirm any prior external marketing campaign completion time.
 - No sender switching on failure. SMTP errors, timeouts, delayed/held/delivery-failed events, bounces and provider quota warnings pause rather than retry. Do not retry uncertain submissions; reconcile with Postal first.
 - Use an independently pinned public RSA JWK from the actual Postal host in the Worker variable `marketing_postal_jwk`, and the exact HTTPS origin in `marketing_public_origin`. The administrator may copy a protected callback URL. Subscribe only to MessageSent, MessageDelayed, MessageDeliveryFailed, MessageHeld, MessageBounced, SendLimitApproaching and SendLimitExceeded. No link/open events. Unmatched signed message events are discarded.

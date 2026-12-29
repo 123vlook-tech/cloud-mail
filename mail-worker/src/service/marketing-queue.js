@@ -9,15 +9,50 @@ const schema = [
   `INSERT OR IGNORE INTO mq_control(id) VALUES(1)`,
   `CREATE TABLE IF NOT EXISTS mq_campaign (id TEXT PRIMARY KEY, fingerprint TEXT UNIQUE NOT NULL, audience_fingerprint TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, format TEXT NOT NULL, name TEXT NOT NULL, address TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'draft', created INTEGER NOT NULL, round_started INTEGER, round_limit INTEGER NOT NULL DEFAULT 20, round_used INTEGER NOT NULL DEFAULT 0, last_reason TEXT)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS mq_one_running ON mq_campaign(state) WHERE state='running'`,
-  `CREATE TABLE IF NOT EXISTS mq_target (id TEXT PRIMARY KEY, campaign TEXT NOT NULL, email TEXT NOT NULL, mailbox TEXT NOT NULL, sender TEXT NOT NULL, domain TEXT NOT NULL, category TEXT NOT NULL CHECK(category IN ('qq','other')), state TEXT NOT NULL DEFAULT 'pending', attempt_at INTEGER, message_id TEXT UNIQUE NOT NULL, token TEXT UNIQUE NOT NULL, accepted_at INTEGER, delivered_at INTEGER,  UNIQUE(campaign,mailbox))`,
+  `CREATE TABLE IF NOT EXISTS mq_target (id TEXT PRIMARY KEY, campaign TEXT NOT NULL, email TEXT NOT NULL, mailbox TEXT NOT NULL, sender TEXT NOT NULL, domain TEXT NOT NULL, category TEXT NOT NULL CHECK(category IN ('qq','other')), provider TEXT NOT NULL DEFAULT 'legacy', state TEXT NOT NULL DEFAULT 'pending', attempt_at INTEGER, message_id TEXT UNIQUE NOT NULL, token TEXT UNIQUE NOT NULL, accepted_at INTEGER, delivered_at INTEGER,  UNIQUE(campaign,mailbox))`,
   `CREATE INDEX IF NOT EXISTS mq_pending ON mq_target(campaign,state,id)`,
   `CREATE INDEX IF NOT EXISTS mq_attempts ON mq_target(attempt_at,domain,category)`,
   `CREATE TABLE IF NOT EXISTS mq_suppression (mailbox TEXT PRIMARY KEY, reason TEXT NOT NULL, created INTEGER NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS mq_feedback (event_id TEXT PRIMARY KEY, event TEXT NOT NULL, created INTEGER NOT NULL)`
+  `CREATE TABLE IF NOT EXISTS mq_feedback (event_id TEXT PRIMARY KEY, event TEXT NOT NULL, created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS mq_schema (id TEXT PRIMARY KEY)`
 ];
 const fail = (message, code=400) => {throw new BizError(message, code);};
 const p=(db,sql,...args)=>db.prepare(sql).bind(...args);
-export async function ensureQueue(db){ await db.batch(schema.map(sql=>db.prepare(sql))); }
+// Map known public domains to mailbox providers. Unknown/custom domains share
+// one conservative bucket; do not interpret arbitrary domain names as distinct providers.
+export const PROVIDERS=Object.freeze({
+  qq:['qq.com','foxmail.com','vip.qq.com','exmail.qq.com'],
+  gmail:['gmail.com','googlemail.com'],
+  microsoft:['outlook.com','hotmail.com','live.com','msn.com','live.cn','hotmail.co.uk','outlook.com.cn'],
+  netease:['163.com','126.com','yeah.net','vip.163.com','vip.126.com'],
+  apple:['icloud.com','me.com','mac.com'],
+  proton:['proton.me','protonmail.com','protonmail.ch','pm.me'],
+  yahoo_aol:['yahoo.com','ymail.com','rocketmail.com','aol.com','yahoo.co.uk','yahoo.com.cn','yahoo.com.tw','yahoo.com.hk'],
+  sina:['sina.com','sina.cn','vip.sina.com'], sohu:['sohu.com','vip.sohu.com'],
+  aliyun:['aliyun.com'], mobile:['139.com'], telecom:['189.cn'], unicom:['wo.cn'],
+  zoho:['zoho.com','zoho.eu','zohomail.com'], gmx:['gmx.com','gmx.de','gmx.net','mail.com','web.de'],
+  yandex:['yandex.com','yandex.ru','ya.ru'], mailru:['mail.ru','bk.ru','inbox.ru','list.ru']
+});
+export function providerOf(email){
+  const domain=domainOf(String(email).toLowerCase());
+  return Object.entries(PROVIDERS).find(([,domains])=>domains.includes(domain))?.[0]||'unknown';
+}
+export async function ensureQueue(db){
+  await db.batch(schema.map(sql=>db.prepare(sql)));
+  if(await p(db,"SELECT id FROM mq_schema WHERE id='providers-v1'").first())return;
+  const columns=(await db.prepare('PRAGMA table_info(mq_target)').all()).results;
+  if(!columns.some(c=>c.name==='provider')){
+    try{await db.prepare("ALTER TABLE mq_target ADD COLUMN provider TEXT NOT NULL DEFAULT 'legacy'").run();}
+    catch(e){if(!(await db.prepare('PRAGMA table_info(mq_target)').all()).results.some(c=>c.name==='provider'))throw e;}
+  }
+  const domain="LOWER(SUBSTR(email,INSTR(email,'@')+1))";
+  const groups=Object.entries(PROVIDERS).map(([name,domains])=>"WHEN "+domain+" IN ("+domains.map(x=>"'"+x+"'").join(',')+") THEN '"+name+"'").join(' ');
+  await db.batch([
+    db.prepare("UPDATE mq_target SET provider=CASE "+groups+" ELSE 'unknown' END WHERE provider='legacy'"),
+    db.prepare('CREATE INDEX IF NOT EXISTS mq_provider_attempts ON mq_target(domain,provider,attempt_at)'),
+    db.prepare("INSERT OR IGNORE INTO mq_schema(id) VALUES('providers-v1')")
+  ]);
+}
 export function mailbox(email) {
   if(typeof email!=='string') fail('无效邮箱');
   const value=email.trim().toLowerCase();
@@ -26,7 +61,7 @@ export function mailbox(email) {
   if(domain==='gmail.com'||domain==='googlemail.com'){ name=name.split('+')[0].replaceAll('.',''); domain='gmail.com'; if(!name) fail('无效邮箱');}
   return name+'@'+domain;
 }
-export function category(email){return /@(qq\.com|foxmail\.com|vip\.qq\.com|exmail\.qq\.com)$/i.test(email)?'qq':'other';}
+export function category(email){return providerOf(email)==='qq'?'qq':'other';}
 const domainOf = email => email.split('@')[1];
 const uid=()=>crypto.randomUUID();
 async function digest(s){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,'0')).join('');}
@@ -56,7 +91,7 @@ export async function createDraft(db,data,approvedSenders,now=Date.now()){
     const sender=senders[i++%senders.length];
     if(stored.has(key))continue;
     const target=uid(), token=uid()+uid();
-    statements.push(p(db,'INSERT OR IGNORE INTO mq_target(id,campaign,email,mailbox,sender,domain,category,message_id,token) SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM mq_suppression WHERE mailbox=?)',target,id,email,key,sender,domainOf(sender),category(email),uid()+'@'+domainOf(sender),token,key));
+    statements.push(p(db,'INSERT OR IGNORE INTO mq_target(id,campaign,email,mailbox,sender,domain,category,provider,message_id,token) SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM mq_suppression WHERE mailbox=?)',target,id,email,key,sender,domainOf(sender),category(email),providerOf(email),uid()+'@'+domainOf(sender),token,key));
     if(statements.length===100){await db.batch(statements);statements=[];}
   }
   if(statements.length)await db.batch(statements);
@@ -113,7 +148,7 @@ export async function reserve(db,now=Date.now()){
       AND NOT EXISTS(SELECT 1 FROM mq_target WHERE state IN ('reserved','uncertain'))
       AND (SELECT COUNT(*) FROM mq_target a WHERE a.attempt_at>?)<2500
       AND (SELECT COUNT(*) FROM mq_target a WHERE a.attempt_at>=s.health_at)+s.provider_used<2500
-      AND (SELECT COUNT(*) FROM mq_target a WHERE a.domain=t.domain AND a.category=t.category AND a.attempt_at>?) < CASE t.category WHEN 'qq' THEN 1000 ELSE 500 END
+      AND (SELECT COUNT(*) FROM mq_target a WHERE a.domain=t.domain AND a.provider=t.provider AND a.attempt_at>?) < CASE t.category WHEN 'qq' THEN 1000 ELSE 500 END
       ORDER BY t.id LIMIT 1) AND state='pending' RETURNING *`,now,now-FRESH,now-HOUR,now-DAY).first();
 }
 export async function accepted(db,t,now=Date.now()){
@@ -172,7 +207,7 @@ export async function status(db){
     FROM mq_campaign c ORDER BY created DESC LIMIT 30`).all();
   const control=await p(db,'SELECT last_stop,health_at,provider_used,feedback_ok,reason FROM mq_control WHERE id=1').first();
   const now=Date.now();
-  const {results:usage}=await p(db,`SELECT domain,category,COUNT(*) AS attempts FROM mq_target WHERE attempt_at>? GROUP BY domain,category ORDER BY domain,category`,now-DAY).all();
+  const {results:usage}=await p(db,`SELECT domain,category,provider,COUNT(*) AS attempts FROM mq_target WHERE attempt_at>? GROUP BY domain,category,provider ORDER BY domain,provider`,now-DAY).all();
   const recent=await p(db,'SELECT COUNT(*) AS n FROM mq_target WHERE attempt_at>?',now-HOUR).first();
   const blocked=await p(db,'SELECT COUNT(*) AS n FROM mq_suppression').first();
   return {campaigns:results,control,limits:LIMITS,usage,lastHour:recent.n,suppressedCount:blocked.n};
@@ -237,10 +272,10 @@ export async function reserveOwnerTest(db,data,admin,approvedSender,now=Date.now
       AND NOT EXISTS(SELECT 1 FROM mq_target WHERE state IN ('reserved','uncertain'))
       AND NOT EXISTS(SELECT 1 FROM mq_target t JOIN mq_campaign c ON c.id=t.campaign WHERE c.state='test' AND t.domain=? AND t.attempt_at>?)
       AND (SELECT COUNT(*) FROM mq_target WHERE attempt_at>?)<2500
-      AND (SELECT COUNT(*) FROM mq_target WHERE domain=? AND category=? AND attempt_at>?) < ?
-      AND NOT EXISTS(SELECT 1 FROM mq_suppression WHERE mailbox=?)`,id,fingerprint,fingerprint,subject,data.body,data.format||'text',String(data.name||''),String(data.address||''),now,domain,now-DAY,now-HOUR,domain,category(email),now-DAY,category(email)==='qq'?1000:500,email),
-    p(db,`INSERT INTO mq_target(id,campaign,email,mailbox,sender,domain,category,state,attempt_at,message_id,token)
-      SELECT ?,?,?,?,?,?,?,'reserved',?,?,? WHERE EXISTS(SELECT 1 FROM mq_campaign WHERE id=? AND state='test')`,job,id,email,email,sender,domain,category(email),now,mid,token,id)
+      AND (SELECT COUNT(*) FROM mq_target WHERE domain=? AND provider=? AND attempt_at>?) < ?
+      AND NOT EXISTS(SELECT 1 FROM mq_suppression WHERE mailbox=?)`,id,fingerprint,fingerprint,subject,data.body,data.format||'text',String(data.name||''),String(data.address||''),now,domain,now-DAY,now-HOUR,domain,providerOf(email),now-DAY,category(email)==='qq'?1000:500,email),
+    p(db,`INSERT INTO mq_target(id,campaign,email,mailbox,sender,domain,category,provider,state,attempt_at,message_id,token)
+      SELECT ?,?,?,?,?,?,?,?,'reserved',?,?,? WHERE EXISTS(SELECT 1 FROM mq_campaign WHERE id=? AND state='test')`,job,id,email,email,sender,domain,category(email),providerOf(email),now,mid,token,id)
   ]);
   const target=await p(db,'SELECT * FROM mq_target WHERE id=?',job).first();
   if(!target)fail('该域名测试已提交或存在未确认结果，请勿重复发送',409);

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ensureQueue, mailbox, category, createDraft, suppress, checkpoint, startRound, reserve, accepted, pause, markUncertain, unsubscribe, queueTick, status, processFeedback } from '../src/service/marketing-queue.js';
+import { ensureQueue, mailbox, category, providerOf, createDraft, suppress, checkpoint, startRound, reserve, accepted, pause, markUncertain, unsubscribe, queueTick, status, processFeedback } from '../src/service/marketing-queue.js';
 import { verifyPostal } from '../src/service/marketing-feedback.js';
 import { makeMessage } from '../src/service/smtp-message.js';
 const senders=['news@a.example','news@b.example','news@c.example','news@d.example'];
@@ -55,9 +55,9 @@ test('SMTP rejection or ambiguity pauses all domains; no automatic retry',async(
   assert.equal(await queueTick(db,async()=>calls++,now+1000),'idle');assert.equal(calls,1);
   assert.equal((await status(db)).campaigns[0].state,'paused');
 });
-function history(sql,number,domain,cat,at){
-  sql.exec('BEGIN');try{const s=sql.prepare("INSERT INTO mq_target(id,campaign,email,mailbox,sender,domain,category,state,attempt_at,message_id,token) VALUES(?,?,?,?,?,?,?,'accepted',?,?,?)");
-  for(let i=0;i<number;i++){const id=crypto.randomUUID();s.run(id,'history',id+'@example.com',id+'@example.com','news@'+domain,domain,cat,at,id+'@'+domain,id+id);}sql.exec('COMMIT');}catch(e){sql.exec('ROLLBACK');throw e;}
+function history(sql,number,domain,cat,at,provider=cat==='qq'?'qq':'unknown'){
+  sql.exec('BEGIN');try{const s=sql.prepare("INSERT INTO mq_target(id,campaign,email,mailbox,sender,domain,category,provider,state,attempt_at,message_id,token) VALUES(?,?,?,?,?,?,?,?,'accepted',?,?,?)");
+  for(let i=0;i<number;i++){const id=crypto.randomUUID();s.run(id,'history',id+'@example.com',id+'@example.com','news@'+domain,domain,cat,provider,at,id+'@'+domain,id+id);}sql.exec('COMMIT');}catch(e){sql.exec('ROLLBACK');throw e;}
 }
 for(const [cat,number,rcpt] of [['qq',1000,'name@qq.com'],['other',500,'name@example.com']]){
   test('rolling per-domain '+cat+' maximum rejects exactly at '+number,async()=>{
@@ -171,4 +171,37 @@ test('owner testing can never choose an external recipient or retry the same dom
   const second=await reserveOwnerTest(db,input,'admin@example.com','news@b.example',now+10);
   assert.equal(second.target.email,'admin@example.com');
   assert.equal(sql.prepare("SELECT COUNT(*) n FROM mq_target WHERE email='outside@example.com'").get().n,0);
+});
+test('per-provider grouping honors aliases; Gmail exhausted does not block a distinct provider',async()=>{
+  assert.equal(providerOf('a@googlemail.com'),'gmail');
+  assert.equal(providerOf('b@hotmail.com'),'microsoft');
+  assert.equal(providerOf('c@live.com'),'microsoft');
+  assert.equal(providerOf('d@126.com'),'netease');
+  assert.equal(providerOf('e@163.com'),'netease');
+  assert.equal(providerOf('f@foxmail.com'),'qq');
+  assert.equal(providerOf('g@custom.example'),'unknown');
+  const {db,sql,draft}=await setup(['one@googlemail.com','two@outlook.com'],{senders:[senders[0]]});
+  const now=Date.now();history(sql,500,'a.example','other',now-2*3600000,'gmail');
+  await checkpoint(db,{providerUsed:10,feedbackVerified:true},now);await startRound(db,draft.id,10,now);
+  const next=await reserve(db,now);
+  assert.equal(next.provider,'microsoft');
+  await accepted(db,next,now+1);
+  assert.equal(await reserve(db,now+2),null);
+  assert.equal((await status(db)).usage.find(x=>x.provider==='gmail').attempts,500);
+  assert.equal((await status(db)).usage.find(x=>x.provider==='microsoft').attempts,1);
+});
+test('unrecognized domains share one conservative quota and cannot be used to split limits',async()=>{
+  const {db,sql,draft}=await setup(['u@custom-a.example','v@custom-b.example'],{senders:[senders[0]]});
+  const now=Date.now();history(sql,500,'a.example','other',now-2*3600000,'unknown');
+  await checkpoint(db,{providerUsed:10,feedbackVerified:true},now);await startRound(db,draft.id,10,now);
+  assert.equal(await reserve(db,now),null);
+});
+test('in-place migration of old durable targets retains actual delivery and adds provider label',async()=>{
+  const {db,sql}=fixture();
+  sql.exec("CREATE TABLE mq_target (id TEXT PRIMARY KEY,campaign TEXT NOT NULL,email TEXT NOT NULL,mailbox TEXT NOT NULL,sender TEXT NOT NULL,domain TEXT NOT NULL,category TEXT NOT NULL CHECK(category IN ('qq','other')),state TEXT NOT NULL DEFAULT 'pending',attempt_at INTEGER,message_id TEXT UNIQUE NOT NULL,token TEXT UNIQUE NOT NULL,accepted_at INTEGER,delivered_at INTEGER,UNIQUE(campaign,mailbox))");
+  sql.exec("INSERT INTO mq_target VALUES('legacy-1','past','one@GMAIL.com','one@gmail.com','news@a.example','a.example','other','accepted',100,'legacy@a.example','token',200,300)");
+  await ensureQueue(db);await ensureQueue(db);
+  const legacy=sql.prepare("SELECT provider,state,attempt_at,accepted_at,delivered_at FROM mq_target WHERE id='legacy-1'").get();
+  assert.deepEqual({...legacy},{provider:'gmail',state:'accepted',attempt_at:100,accepted_at:200,delivered_at:300});
+  assert.equal(sql.prepare('SELECT count(*) n FROM mq_schema').get().n,1);
 });
