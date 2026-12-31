@@ -197,14 +197,19 @@ export async function queueTick(db,deliver,now=Date.now()){
   await accepted(db,job,Date.now());return 'accepted';
 }
 export async function status(db){
+  // Limit campaigns before joining targets, then count all six states in
+  // one indexed pass per campaign instead of six correlated scans.
   const {results}=await p(db,`SELECT c.id,c.subject,c.state,c.created,c.round_used,c.round_limit,c.last_reason,
-    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND state='pending') AS pending,
-    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND accepted_at IS NOT NULL) AS accepted,
-    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND delivered_at IS NOT NULL) AS delivered,
-    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND state='failed') AS failed,
-    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND state IN ('reserved','uncertain')) AS unresolved,
-    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND state='suppressed') AS suppressed
-    FROM mq_campaign c ORDER BY created DESC LIMIT 30`).all();
+    COUNT(CASE WHEN t.state='pending' THEN 1 END) AS pending,
+    COUNT(CASE WHEN t.accepted_at IS NOT NULL THEN 1 END) AS accepted,
+    COUNT(CASE WHEN t.delivered_at IS NOT NULL THEN 1 END) AS delivered,
+    COUNT(CASE WHEN t.state='failed' THEN 1 END) AS failed,
+    COUNT(CASE WHEN t.state IN ('reserved','uncertain') THEN 1 END) AS unresolved,
+    COUNT(CASE WHEN t.state='suppressed' THEN 1 END) AS suppressed
+    FROM (SELECT id,subject,state,created,round_used,round_limit,last_reason
+          FROM mq_campaign ORDER BY created DESC LIMIT 30) c
+    LEFT JOIN mq_target t ON t.campaign=c.id
+    GROUP BY c.id ORDER BY c.created DESC`).all();
   const control=await p(db,'SELECT last_stop,health_at,provider_used,feedback_ok,reason FROM mq_control WHERE id=1').first();
   const now=Date.now();
   const {results:usage}=await p(db,`SELECT domain,category,provider,COUNT(*) AS attempts FROM mq_target WHERE attempt_at>? GROUP BY domain,category,provider ORDER BY domain,provider`,now-DAY).all();

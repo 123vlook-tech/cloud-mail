@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@heroui/react';
 import { useAppStore } from '@/store/app-store';
@@ -8,6 +8,7 @@ import http from '@/lib/http';
 import CampaignEditor from '@/components/campaign/CampaignEditor';
 import RecipientImport from '@/components/campaign/RecipientImport';
 import { split, valid } from '@/components/campaign/addresses';
+import { RUNNING_REFRESH_MS, shouldAutoRefreshQueue } from '@/components/campaign/queue-refresh';
 
 const panel = 'min-w-0 rounded-2xl border border-separator bg-surface p-5 space-y-4';
 const field = 'block w-full mt-1.5 rounded-xl border border-separator bg-background px-3 py-2.5 text-sm outline-accent';
@@ -27,7 +28,27 @@ export default function MarketingPage() {
   const [noPrevious, setNoPrevious] = useState(false);
   const [globalSuppress, setGlobalSuppress] = useState('');
   const [globalReason,setGlobalReason] = useState('unsubscribe');
-  const refreshQueue = () => http.get('/marketing/queue',{noMsg:true}).then(data=>{setQueue(data);setQueueStale(false);setClock(Date.now());}).catch(()=>{setQueueStale(true);});
+  // Manual refresh and post-action refresh stay immediate. Automatic refresh
+  // is gated by visibility, request age and in-flight requests.
+  const queueRequest = useRef({ id: 0, lastRequestAt: 0, inFlight: false });
+  const refreshQueue = useCallback(async () => {
+    const id = ++queueRequest.current.id;
+    queueRequest.current.lastRequestAt = Date.now();
+    queueRequest.current.inFlight = true;
+    try {
+      const data = await http.get('/marketing/queue', { noMsg: true });
+      if (id === queueRequest.current.id) {
+        setQueue(data); setQueueStale(false); setClock(Date.now());
+      }
+    } catch {
+      if (id === queueRequest.current.id) setQueueStale(true);
+    } finally {
+      if (id === queueRequest.current.id) queueRequest.current.inFlight = false;
+    }
+  }, []);
+  const autoRefreshQueue = useCallback(() => {
+    if (shouldAutoRefreshQueue(document.visibilityState, queueRequest.current)) void refreshQueue();
+  }, [refreshQueue]);
   const [people, setPeople] = useState('');
   const [excluded, setExcluded] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -58,7 +79,15 @@ export default function MarketingPage() {
   const usable = useMemo(() => unique.filter(valid), [unique]);
   const pending = usable.filter(x => !blocked.has(x));
 
-  useEffect(() => { refreshQueue(); const timer=window.setInterval(refreshQueue,15000); return ()=>window.clearInterval(timer); }, []);
+  useEffect(() => {
+    void refreshQueue();
+    window.addEventListener('focus', autoRefreshQueue);
+    document.addEventListener('visibilitychange', autoRefreshQueue);
+    return () => {
+      window.removeEventListener('focus', autoRefreshQueue);
+      document.removeEventListener('visibilitychange', autoRefreshQueue);
+    };
+  }, [refreshQueue, autoRefreshQueue]);
   useEffect(() => {const timer=window.setInterval(()=>setClock(Date.now()),1000);return ()=>window.clearInterval(timer);}, []);
   const jobs=(queue?.campaigns??[]).filter((job:any)=>['draft','ready','paused'].includes(job.state)&&Number(job.pending)>0);
   const activeJob=jobs.find((job:any)=>job.id===activeCampaignId)??(jobs.length===1?jobs[0]:null);
@@ -67,6 +96,13 @@ export default function MarketingPage() {
   const completeAt=control?.last_stop?new Date(nextStart).toLocaleString('zh-CN',{hour12:false}):null;
   const healthUntil=Number(control?.health_at||0)+10*60_000;
   const running=(queue?.campaigns??[]).some((job:any)=>job.state==='running');
+  // Drafts and finished tasks do not poll. Even a running task only polls
+  // in a visible tab; the actual dispatcher and its live checks are independent.
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(autoRefreshQueue, RUNNING_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [running, autoRefreshQueue]);
   const blockedReason=queueStale||!queue?'队列状态未核实，请刷新任务'
     :!queue.liveConfigured?'生产发送未启用；当前仅可保存草稿'
     :!activeJob?'请选择已保存的待发任务'

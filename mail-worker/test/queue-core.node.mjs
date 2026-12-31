@@ -205,3 +205,37 @@ test('in-place migration of old durable targets retains actual delivery and adds
   assert.deepEqual({...legacy},{provider:'gmail',state:'accepted',attempt_at:100,accepted_at:200,delivered_at:300});
   assert.equal(sql.prepare('SELECT count(*) n FROM mq_schema').get().n,1);
 });
+
+test('queue status single-pass aggregates match original counts on a 19,307-recipient synthetic draft, all states, empty jobs and latest 30', async()=>{
+  const {db,sql}=fixture(); await ensureQueue(db);
+  const insertCampaign=sql.prepare("INSERT INTO mq_campaign (id,fingerprint,audience_fingerprint,subject,body,format,name,address,state,created) VALUES (?,?,?,'synthetic','fixture','text','','','draft',?)");
+  const insertTarget=sql.prepare("INSERT INTO mq_target(id,campaign,email,mailbox,sender,domain,category,state,message_id,token,accepted_at,delivered_at) VALUES (?,?,?,?, 'news@a.example','a.example','other',?,?,?, ?,?)");
+  sql.exec('BEGIN');
+  try {
+    for(let i=0;i<35;i++) insertCampaign.run('c'+i,'f'+i,'af'+i,i);
+    const states=['pending','accepted','failed','reserved','uncertain','suppressed'];
+    for(let i=0;i<19307;i++){
+      const id='r'+i, email=id+'@example.test';
+      insertTarget.run(id,'c34',email,email,states[i%6],id+'@a.example','token-'+id,i%3===0?123:null,i%7===0?456:null);
+    }
+    // Old campaign must remain excluded from the newest 30.
+    insertTarget.run('old','c0','old@example.test','old@example.test','pending','old@a.example','old-token',null,null);
+    sql.exec('COMMIT');
+  }catch(e){sql.exec('ROLLBACK');throw e;}
+  const original = sql.prepare(`SELECT c.id,c.subject,c.state,c.created,c.round_used,c.round_limit,c.last_reason,
+    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND state='pending') AS pending,
+    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND accepted_at IS NOT NULL) AS accepted,
+    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND delivered_at IS NOT NULL) AS delivered,
+    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND state='failed') AS failed,
+    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND state IN ('reserved','uncertain')) AS unresolved,
+    (SELECT COUNT(*) FROM mq_target WHERE campaign=c.id AND state='suppressed') AS suppressed
+    FROM mq_campaign c ORDER BY created DESC LIMIT 30`).all();
+  const actual = (await status(db)).campaigns;
+  assert.deepEqual(actual,original);
+  assert.equal(actual.length,30);
+  assert.equal(actual[0].id,'c34');
+  assert.equal(actual[1].pending,0);
+  assert.equal(actual[1].accepted,0);
+  assert.equal(actual[1].delivered,0);
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM mq_target').get().n,19308);
+});
